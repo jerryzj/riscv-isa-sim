@@ -1242,6 +1242,10 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   add_insn(new disasm_insn_t("csrrsi", match_csrrsi, mask_csrrsi, {&xrd, &csr, &zimm5}));
   add_insn(new disasm_insn_t("csrrci", match_csrrci, mask_csrrci, {&xrd, &csr, &zimm5}));
 
+  if (ext_enabled(EXT_SMRNMI)) {
+    DEFINE_NOARG(mnret);
+  }
+
   if (ext_enabled('S')) {
     DEFINE_NOARG(sret);
     DEFINE_SFENCE_TYPE(sfence_vma);
