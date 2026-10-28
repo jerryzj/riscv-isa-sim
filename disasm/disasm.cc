@@ -741,7 +741,9 @@ static void NOINLINE add_fstore_insn(disassembler_t* d, const char* name, uint32
   d->add_insn(new disasm_insn_t(name, match, mask, {&frs2, &store_address}));
 }
 
-static void NOINLINE add_xamo_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
+// Add an instruction and its .rl/.aq/.aqrl variants.
+static void NOINLINE add_aqrl_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask,
+                                   const std::vector<const arg_t*>& args)
 {
   const char *suffix[] = {"", ".rl", ".aq", ".aqrl"};
   char new_name[128];
@@ -752,8 +754,18 @@ static void NOINLINE add_xamo_insn(disassembler_t* d, const char* name, uint32_t
     snprintf(new_name, sizeof(new_name), "%s%s", name, suffix[idx]);
     new_match = match | (idx << 25);
 
-    d->add_insn(new disasm_insn_t(new_name, new_match, new_mask, {&xrd, &xrs2, &base_only_address}));
+    d->add_insn(new disasm_insn_t(new_name, new_match, new_mask, args));
   }
+}
+
+static void NOINLINE add_xamo_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
+{
+  add_aqrl_insn(d, name, match, mask, {&xrd, &xrs2, &base_only_address});
+}
+
+static void NOINLINE add_xlr_aqrl_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
+{
+  add_aqrl_insn(d, name, match, mask, {&xrd, &base_only_address});
 }
 
 static void NOINLINE add_xlr_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
@@ -995,6 +1007,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   #define DEFINE_XLOAD(code) add_xload_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_XSTORE(code) add_xstore_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_XAMO(code) add_xamo_insn(this, #code, match_##code, mask_##code);
+  #define DEFINE_XLR(code) add_xlr_aqrl_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_XLOAD_BASE(code) add_xlr_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_XSTORE_BASE(code) add_xst_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_ZILX(code) add_zilx_insn(this, #code, match_##code, mask_##code);
@@ -1064,11 +1077,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   }
 
   if (ext_enabled(EXT_ZALRSC)) {
-    DEFINE_XLOAD_BASE(lr_w)
+    DEFINE_XLR(lr_w)
     DEFINE_XAMO(sc_w)
 
     if (xlen_eq(64)) {
-      DEFINE_XLOAD_BASE(lr_d)
+      DEFINE_XLR(lr_d)
       DEFINE_XAMO(sc_d)
     }
   }
@@ -2497,14 +2510,21 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   }
 
   if (ext_enabled(EXT_ZALASR)) {
-    DEFINE_XLOAD_BASE(lb_aq);
-    DEFINE_XLOAD_BASE(lh_aq);
-    DEFINE_XLOAD_BASE(lw_aq);
-    DEFINE_XLOAD_BASE(ld_aq);
-    DEFINE_XSTORE_BASE(sb_rl);
-    DEFINE_XSTORE_BASE(sh_rl);
-    DEFINE_XSTORE_BASE(sw_rl);
-    DEFINE_XSTORE_BASE(sd_rl);
+    // A load-acquire/store-release with both aq and rl set is <name>.aqrl.
+    #define DEFINE_ZALASR(name, code, ...) \
+      add_insn(new disasm_insn_t(name ".aqrl", match_##code | (0x3 << 25), mask_##code | (0x3 << 25), __VA_ARGS__)); \
+      DISASM_INSN(#code, code, 0, __VA_ARGS__)
+    DEFINE_ZALASR("lb", lb_aq, {&xrd, &base_only_address});
+    DEFINE_ZALASR("lh", lh_aq, {&xrd, &base_only_address});
+    DEFINE_ZALASR("lw", lw_aq, {&xrd, &base_only_address});
+    DEFINE_ZALASR("sb", sb_rl, {&xrs2, &base_only_address});
+    DEFINE_ZALASR("sh", sh_rl, {&xrs2, &base_only_address});
+    DEFINE_ZALASR("sw", sw_rl, {&xrs2, &base_only_address});
+    if (xlen_eq(64)) {
+      DEFINE_ZALASR("ld", ld_aq, {&xrd, &base_only_address});
+      DEFINE_ZALASR("sd", sd_rl, {&xrs2, &base_only_address});
+    }
+    #undef DEFINE_ZALASR
   }
 
   if (ext_enabled(EXT_ZICFISS)) {
