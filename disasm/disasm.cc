@@ -1397,7 +1397,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnjn_s);
     DEFINE_FRTYPE(fsgnjx_s);
     DEFINE_FR1TYPE(fcvt_s_d);
-    DEFINE_FR1TYPE(fcvt_s_q);
     DEFINE_XFTYPE(fcvt_s_w);
     DEFINE_XFTYPE(fcvt_s_wu);
     DEFINE_XFTYPE(fcvt_s_wu);
@@ -1442,7 +1441,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnjn_d);
     DEFINE_FRTYPE(fsgnjx_d);
     DEFINE_FR1TYPE(fcvt_d_s);
-    DEFINE_FR1TYPE(fcvt_d_q);
     DEFINE_XFTYPE(fcvt_d_w);
     DEFINE_XFTYPE(fcvt_d_wu);
     DEFINE_XFTYPE(fcvt_d_wu);
@@ -1527,19 +1525,22 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnj_h);
     DEFINE_FRTYPE(fsgnjn_h);
     DEFINE_FRTYPE(fsgnjx_h);
-    DEFINE_XFTYPE(fcvt_h_l);
-    DEFINE_XFTYPE(fcvt_h_lu);
     DEFINE_XFTYPE(fcvt_h_w);
     DEFINE_XFTYPE(fcvt_h_wu);
     DEFINE_XFTYPE(fcvt_h_wu);
-    DEFINE_FXTYPE(fcvt_l_h);
-    DEFINE_FXTYPE(fcvt_lu_h);
     DEFINE_FXTYPE(fcvt_w_h);
     DEFINE_FXTYPE(fcvt_wu_h);
     DEFINE_FXTYPE(fclass_h);
     DEFINE_FX2TYPE(feq_h);
     DEFINE_FX2TYPE(flt_h);
     DEFINE_FX2TYPE(fle_h);
+
+    if (xlen_eq(64)) {
+      DEFINE_XFTYPE(fcvt_h_l);
+      DEFINE_XFTYPE(fcvt_h_lu);
+      DEFINE_FXTYPE(fcvt_l_h);
+      DEFINE_FXTYPE(fcvt_lu_h);
+    }
   }
 
   if (ext_enabled(EXT_ZHINX)) {
@@ -1557,27 +1558,33 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_RTYPE(fsgnj_h);
     DEFINE_RTYPE(fsgnjn_h);
     DEFINE_RTYPE(fsgnjx_h);
-    DEFINE_R1TYPE(fcvt_h_l);
-    DEFINE_R1TYPE(fcvt_h_lu);
     DEFINE_R1TYPE(fcvt_h_w);
     DEFINE_R1TYPE(fcvt_h_wu);
     DEFINE_R1TYPE(fcvt_h_wu);
-    DEFINE_R1TYPE(fcvt_l_h);
-    DEFINE_R1TYPE(fcvt_lu_h);
     DEFINE_R1TYPE(fcvt_w_h);
     DEFINE_R1TYPE(fcvt_wu_h);
     DEFINE_R1TYPE(fclass_h);
     DEFINE_RTYPE(feq_h);
     DEFINE_RTYPE(flt_h);
     DEFINE_RTYPE(fle_h);
+
+    if (xlen_eq(64)) {
+      DEFINE_R1TYPE(fcvt_h_l);
+      DEFINE_R1TYPE(fcvt_h_lu);
+      DEFINE_R1TYPE(fcvt_l_h);
+      DEFINE_R1TYPE(fcvt_lu_h);
+    }
   }
 
   if (ext_enabled(EXT_ZFHMIN)) {
     DEFINE_FR1TYPE(fcvt_h_s);
     DEFINE_FR1TYPE(fcvt_h_d);
-    DEFINE_FR1TYPE(fcvt_h_q);
     DEFINE_FR1TYPE(fcvt_s_h);
     DEFINE_FR1TYPE(fcvt_d_h);
+  }
+
+  if (ext_enabled(EXT_ZFHMIN) && ext_enabled('Q')) {
+    DEFINE_FR1TYPE(fcvt_h_q);
     DEFINE_FR1TYPE(fcvt_q_h);
   }
 
@@ -1619,21 +1626,26 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnj_q);
     DEFINE_FRTYPE(fsgnjn_q);
     DEFINE_FRTYPE(fsgnjx_q);
+    DEFINE_FR1TYPE(fcvt_s_q);
+    DEFINE_FR1TYPE(fcvt_d_q);
     DEFINE_FR1TYPE(fcvt_q_s);
     DEFINE_FR1TYPE(fcvt_q_d);
-    DEFINE_XFTYPE(fcvt_q_l);
-    DEFINE_XFTYPE(fcvt_q_lu);
     DEFINE_XFTYPE(fcvt_q_w);
     DEFINE_XFTYPE(fcvt_q_wu);
     DEFINE_XFTYPE(fcvt_q_wu);
-    DEFINE_FXTYPE(fcvt_l_q);
-    DEFINE_FXTYPE(fcvt_lu_q);
     DEFINE_FXTYPE(fcvt_w_q);
     DEFINE_FXTYPE(fcvt_wu_q);
     DEFINE_FXTYPE(fclass_q);
     DEFINE_FX2TYPE(feq_q);
     DEFINE_FX2TYPE(flt_q);
     DEFINE_FX2TYPE(fle_q);
+
+    if (xlen_eq(64)) {
+      DEFINE_XFTYPE(fcvt_q_l);
+      DEFINE_XFTYPE(fcvt_q_lu);
+      DEFINE_FXTYPE(fcvt_l_q);
+      DEFINE_FXTYPE(fcvt_lu_q);
+    }
   }
 
   if (ext_enabled(EXT_ZFBFMIN)) {
