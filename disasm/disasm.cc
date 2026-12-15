@@ -742,12 +742,14 @@ struct disasm_opcode_t {
   uint32_t nonzero; // a field that must not be zero: its zero encodings are reserved
   uint32_t zero;    // bits that must be zero, such as the low bits of an aligned
                     // register group: the encodings with any of them set are reserved
+  uint32_t differ;  // two fields of the same width that must differ: the
+                    // encodings where they are equal are reserved
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
                             uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
-                            uint32_t nonzero = 0, uint32_t zero = 0)
+                            uint32_t nonzero = 0, uint32_t zero = 0, uint32_t differ = 0)
     : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
-      nonzero(nonzero), zero(zero) {}
+      nonzero(nonzero), zero(zero), differ(differ) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -934,6 +936,9 @@ static const uint32_t NZ_RD = 0x1fU << 7;                    // rd, or rs1 of CR
 static const uint32_t NZ_CI_IMM = 0x1U << 12 | 0x1fU << 2;   // CI-format immediate
 static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immediate
 static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]: rlist >= 4
+
+// Fields for disasm_opcode_t::differ
+static const uint32_t R1S_R2S = 0x7U << 7 | 0x7U << 2;       // Zcmp r1s' and r2s'
 
 // Fields for disasm_opcode_t::zero: a group of n vector registers must
 // start at a multiple of n
@@ -1496,7 +1501,7 @@ static const disasm_opcode_t all_insns[] = {
   INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
   // zcmp_common_insns
   INSN(cm_mva01s, "VO", EXT_ZCMP),
-  INSN(cm_mvsa01, "VO", EXT_ZCMP),
+  INSN(cm_mvsa01, "VO", EXT_ZCMP, ANY_XLEN, BASE, 0, 0, R1S_R2S),
   // zcmt_insns
   {"cm.jt", MATCH_CM_JALT, MASK_CM_JALT | 0x380u, "1", EXT_ZCMT},
   INSN(cm_jalt, "1", EXT_ZCMT),
@@ -3270,6 +3275,13 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
     for (uint32_t z = op.zero | (zdinx_pairs ? zdinx_pair_bits(op, fmt) : 0); z; z &= z - 1)
       add_reserved(op.match | (z & -z), mask | (z & -z), mask);
+    if (op.differ) {
+      const uint32_t lo = op.differ & -op.differ;                  // lowest bit of the low field
+      const uint32_t lo_field = op.differ & ~(op.differ + lo);     // the low field
+      const uint32_t hi = (op.differ & ~lo_field) & -(op.differ & ~lo_field);
+      for (uint32_t v = 0; v * lo <= lo_field; v++)
+        add_reserved(op.match | v * lo | v * hi, mask | op.differ, mask);
+    }
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
