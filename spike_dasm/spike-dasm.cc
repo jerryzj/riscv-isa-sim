@@ -38,6 +38,12 @@ int main(int UNUSED argc, char** argv)
     }
   }
 
+  // The loop below does not use C stdio, so iostreams need not stay in step
+  // with it (synced streams are unbuffered on common implementations).
+  // Keep cin tied to cout: flushing before each read lets a caller that
+  // waits for each reply over a pipe see it.
+  std::ios::sync_with_stdio(false);
+
   while (getline(cin, s))
   {
     for (size_t pos = 0; (pos = s.find("DASM(", pos)) != string::npos; )
@@ -58,7 +64,7 @@ int main(int UNUSED argc, char** argv)
         continue;
 
       string dis = disassembler->disassemble(bits);
-      s = s.substr(0, start) + dis + s.substr(endp - &s[0] + 1);
+      s.replace(start, endp - &s[0] + 1 - start, dis);
       pos = start + dis.length();
     }
 
