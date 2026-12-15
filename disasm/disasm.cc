@@ -936,6 +936,9 @@ static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]:
 // Fields for disasm_opcode_t::zero: a group of n vector registers must
 // start at a multiple of n
 static constexpr uint32_t VD_GROUP(unsigned n) { return (n - 1) << 7; }   // vd, vs3
+// and a register pair must start at an even register
+static const uint32_t EVEN_RD = 1U << 7;
+static const uint32_t EVEN_RS2 = 1U << 20;
 static constexpr uint32_t VS2_GROUP(unsigned n) { return (n - 1) << 20; }
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
@@ -2270,14 +2273,18 @@ static const disasm_opcode_t all_insns[] = {
   {"amocas_w_rl", MATCH_AMOCAS_W | MASK_RL, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
   {"amocas_w_aq", MATCH_AMOCAS_W | MASK_AQ, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
   {"amocas_w_aqrl", MATCH_AMOCAS_W | MASK_AQRL, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
-  {"amocas_d", MATCH_AMOCAS_D, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
-  {"amocas_d_rl", MATCH_AMOCAS_D | MASK_RL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
-  {"amocas_d_aq", MATCH_AMOCAS_D | MASK_AQ, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
-  {"amocas_d_aqrl", MATCH_AMOCAS_D | MASK_AQRL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
-  {"amocas_q", MATCH_AMOCAS_Q, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
-  {"amocas_q_rl", MATCH_AMOCAS_Q | MASK_RL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
-  {"amocas_q_aq", MATCH_AMOCAS_Q | MASK_AQ, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
-  {"amocas_q_aqrl", MATCH_AMOCAS_Q | MASK_AQRL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
+  {"amocas_d", MATCH_AMOCAS_D, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV32, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_d_rl", MATCH_AMOCAS_D | MASK_RL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV32, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_d_aq", MATCH_AMOCAS_D | MASK_AQ, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV32, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_d_aqrl", MATCH_AMOCAS_D | MASK_AQRL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV32, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_d", MATCH_AMOCAS_D, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV64},
+  {"amocas_d_rl", MATCH_AMOCAS_D | MASK_RL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV64},
+  {"amocas_d_aq", MATCH_AMOCAS_D | MASK_AQ, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV64},
+  {"amocas_d_aqrl", MATCH_AMOCAS_D | MASK_AQRL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS, IS_RV64},
+  {"amocas_q", MATCH_AMOCAS_Q, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_q_rl", MATCH_AMOCAS_Q | MASK_RL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_q_aq", MATCH_AMOCAS_Q | MASK_AQ, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64, BASE, 0, EVEN_RD | EVEN_RS2},
+  {"amocas_q_aqrl", MATCH_AMOCAS_Q | MASK_AQRL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64, BASE, 0, EVEN_RD | EVEN_RS2},
   // ZABHA
   {"amoadd_b", MATCH_AMOADD_B, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
   {"amoadd_b_rl", MATCH_AMOADD_B | MASK_RL, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
