@@ -182,3 +182,20 @@ pwslli.h a0, a2, 31
 pwslai.b a0, a2, 8
 pwslai.h a0, a2, 16
 EXPECTED
+
+# FP rounding mode (DYN left out), fence.tso, RV32 Zilsd ld/sd and
+# Zcmp push with a valid and a reserved rlist.
+printf 'DASM(%s)\n' 00209053 0020f053 00208053 8330000f 0330000f \
+  0085b503 00c5b823 b842 b802 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32imaf_zca_zcmp_zilsd > "$RUN/disasm-fixes.out"
+diff -bu - "$RUN/disasm-fixes.out" <<'EXPECTED'
+fadd.s ft0, ft1, ft2, rtz
+fadd.s ft0, ft1, ft2
+fadd.s ft0, ft1, ft2, rne
+fence.tso
+fence rw,rw
+ld a0, 8(a1)
+sd a2, 16(a1)
+cm.push {ra}, -16
+unknown
+EXPECTED
