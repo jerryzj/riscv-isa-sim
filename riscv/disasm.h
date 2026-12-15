@@ -35,6 +35,15 @@ class disasm_insn_t
     std::replace(name.begin(), name.end(), '_', '.');
   }
 
+  // A reserved encoding: lookup() returns NULL for the instructions it
+  // matches, rather than any lower-priority entry that also matches them.
+  static disasm_insn_t* reserved(uint32_t match, uint32_t mask)
+  {
+    return new disasm_insn_t("", match, mask, {});
+  }
+
+  bool is_reserved() const { return name.empty(); }
+
   bool operator == (insn_t insn) const
   {
     return (insn.bits() & mask) == match;
@@ -98,6 +107,12 @@ class disassembler_t
   std::vector<const disasm_insn_t*> chain[HASH_SIZE+1];
 
   void add_instructions(const isa_parser_t* isa, bool strict);
+  size_t chain_index(uint32_t match, uint32_t mask) const;
+  void add_to_chain(disasm_insn_t* insn, size_t idx);
+  // Reserve the encodings (match, mask) of an instruction with the given
+  // opcode mask: its chain gets an entry that stops lookup() there, ahead
+  // of that instruction, so other chains keep their priority.
+  void add_reserved(uint32_t match, uint32_t mask, uint32_t insn_mask);
 
   // Lookup index, in the spirit of binutils' riscv_hash[]. Instructions are
   // bucketed by opcode[6:0] and bits [15:12] (funct3, and the RVC funct3).

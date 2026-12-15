@@ -729,10 +729,13 @@ struct disasm_opcode_t {
   uint16_t ext;     // requirement, see requirement_met()
   xlen_req xlen;
   uint16_t ext2;    // a second requirement, also needed
+  uint32_t nonzero; // a field that must not be zero: its zero encodings are reserved
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
-                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE)
-    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2) {}
+                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
+                            uint32_t nonzero = 0)
+    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
+      nonzero(nonzero) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -917,6 +920,9 @@ enum : uint32_t {
   #undef DECLARE_INSN
 };
 #define INSN(code, fmt, ...) {#code, match_##code, mask_##code, fmt, __VA_ARGS__}
+
+// Fields for disasm_opcode_t::nonzero
+static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]: rlist >= 4
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
 // Entry order determines disassembly priority (first = highest after reversal).
@@ -1455,15 +1461,15 @@ static const disasm_opcode_t all_insns[] = {
   // zcb64_insns
   INSN(c_zext_w, "H", EXT_ZCB, RV64),
   // zcmp32_insns
-  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32),
-  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32),
+  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
   // zcmp64_insns
-  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64),
-  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64),
+  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
   // zcmp_common_insns
   INSN(cm_mva01s, "VO", EXT_ZCMP),
   INSN(cm_mvsa01, "VO", EXT_ZCMP),
@@ -3499,6 +3505,8 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       args.push_back(nullptr);  // optional
       args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
     }
+    if (op.nonzero)
+      add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
@@ -3561,7 +3569,7 @@ void disassembler_t::build_probe_list(size_t idx)
   for (size_t i = 0; i < c.size(); i++)
     if (keep[i]) {
       const disasm_insn_t* insn = c[c.size() - 1 - i];
-      list.push_back({insn->get_mask(), insn->get_match(), insn});
+      list.push_back({insn->get_mask(), insn->get_match(), insn->is_reserved() ? nullptr : insn});
     }
 }
 
@@ -3652,13 +3660,25 @@ const disasm_insn_t* disassembler_t::lookup(insn_t insn) const
   return NULL;
 }
 
+size_t disassembler_t::chain_index(uint32_t match, uint32_t mask) const
+{
+  return (mask & MASK1) == MASK1 ? hash(match, MASK1) :
+         (mask & MASK2) == MASK2 ? hash(match, MASK2) :
+         HASH_SIZE;
+}
+
 void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
 {
-  size_t idx =
-    (insn->get_mask() & MASK1) == MASK1 ? hash(insn->get_match(), MASK1) :
-    (insn->get_mask() & MASK2) == MASK2 ? hash(insn->get_match(), MASK2) :
-    HASH_SIZE;
+  add_to_chain(insn, chain_index(insn->get_match(), insn->get_mask()));
+}
 
+void disassembler_t::add_reserved(uint32_t match, uint32_t mask, uint32_t insn_mask)
+{
+  add_to_chain(disasm_insn_t::reserved(match, mask), chain_index(match, insn_mask));
+}
+
+void disassembler_t::add_to_chain(disasm_insn_t* insn, size_t idx)
+{
   chain[idx].push_back(insn);
 
   // After construction, refresh the buckets whose probe includes this chain
