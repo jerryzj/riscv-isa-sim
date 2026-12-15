@@ -570,25 +570,18 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    std::string s;
+    // An empty predecessor or successor set is a HINT; print it as "0"
+    // so the operand pair stays unambiguous (e.g. "fence 0,rw").
     auto iorw = insn.iorw();
-    bool has_pre = false;
     static const char type[] = "wroi";
-    for (int i = 7; i >= 4; --i) {
-      if (iorw & (1ul << i)) {
-        s += type[i - 4];
-        has_pre = true;
-      }
-    }
-
-    s += (has_pre ? "," : "");
-    for (int i = 3; i >= 0; --i) {
-      if (iorw & (1ul << i)) {
-        s += type[i];
-      }
-    }
-
-    return s;
+    auto set = [&](int lo) {
+      std::string s;
+      for (int i = lo + 3; i >= lo; --i)
+        if (iorw & (1ul << i))
+          s += type[i - lo];
+      return s.empty() ? std::string("0") : s;
+    };
+    return set(4) + "," + set(0);
   }
 } iorw;
 
