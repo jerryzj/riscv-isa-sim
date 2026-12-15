@@ -939,6 +939,7 @@ static constexpr uint32_t VD_GROUP(unsigned n) { return (n - 1) << 7; }   // vd,
 // and a register pair must start at an even register
 static const uint32_t EVEN_RD = 1U << 7;
 static const uint32_t EVEN_RS2 = 1U << 20;
+static const uint32_t EVEN_RVC_LOW = 1U << 2;  // rd'/rs2' of c.ld/c.sd, rs2 of c.sdsp
 static constexpr uint32_t VS2_GROUP(unsigned n) { return (n - 1) << 20; }
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
@@ -963,6 +964,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(sw, "tq"),
   // rv64_load_store_insns
   INSN(lwu, "do", BASE, RV64),
+  // Zilsd: on RV32 the register is an even/odd pair, and an odd one is reserved
+  INSN(ld, "do", EXT_ZILSD, IS_RV32, BASE, 0, EVEN_RD),
+  INSN(sd, "tq", EXT_ZILSD, IS_RV32, BASE, 0, EVEN_RS2),
   INSN(ld, "do", BASE, RV64),
   INSN(sd, "tq", BASE, RV64),
   // zacas64_insns: amocas.q is with the other AMOs below
@@ -1444,10 +1448,15 @@ static const disasm_opcode_t all_insns[] = {
   INSN(c_addw, "HJ", EXT_ZCA, RV64),
   INSN(c_subw, "HJ", EXT_ZCA, RV64),
   // zca_ld_insns
-  INSN(c_ld, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
-  INSN(c_ldsp, "dM", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD, NZ_RD),
-  INSN(c_sd, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
-  INSN(c_sdsp, "fg", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  // Zclsd: on RV32 the register is an even/odd pair, and an odd one is reserved
+  INSN(c_ld, "Jv", EXT_ZCA, IS_RV32, IS_RV64_OR_ZCLSD, 0, EVEN_RVC_LOW),
+  INSN(c_ldsp, "dM", EXT_ZCA, IS_RV32, IS_RV64_OR_ZCLSD, NZ_RD, EVEN_RD),
+  INSN(c_sd, "Jv", EXT_ZCA, IS_RV32, IS_RV64_OR_ZCLSD, 0, EVEN_RVC_LOW),
+  INSN(c_sdsp, "fg", EXT_ZCA, IS_RV32, IS_RV64_OR_ZCLSD, 0, EVEN_RVC_LOW),
+  INSN(c_ld, "Jv", EXT_ZCA, IS_RV64),
+  INSN(c_ldsp, "dM", EXT_ZCA, IS_RV64, BASE, NZ_RD),
+  INSN(c_sd, "Jv", EXT_ZCA, IS_RV64),
+  INSN(c_sdsp, "fg", EXT_ZCA, IS_RV64),
   // zcd_insns
   INSN(c_fld, "#v", EXT_ZCD),
   INSN(c_fldsp, "DM", EXT_ZCD),
