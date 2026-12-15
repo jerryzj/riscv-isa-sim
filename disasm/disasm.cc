@@ -80,15 +80,11 @@ struct : public arg_t {
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
     int rlist = insn.rvc_rlist();
-    if (rlist >= 4) {
-      switch(rlist) {
-        case 4: return "{ra}";
-        case 5: return "{ra, s0}";
-        case 15: return "{ra, s0-s11}";
-        default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
-      }
-    } else {
-      return "unsupport rlist";
+    switch(rlist) {
+      case 4: return "{ra}";
+      case 5: return "{ra, s0}";
+      case 15: return "{ra, s0-s11}";
+      default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
     }
   }
 } rvcm_pushpop_rlist;
@@ -736,13 +732,10 @@ struct disasm_opcode_t {
   uint16_t ext;     // requirement, see requirement_met()
   xlen_req xlen;
   uint16_t ext2;    // a second requirement, also needed
-  uint32_t nonzero; // a field that must not be zero: its zero encodings are reserved
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
-                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
-                            uint32_t nonzero = 0)
-    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
-      nonzero(nonzero) {}
+                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE)
+    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -927,9 +920,6 @@ enum : uint32_t {
   #undef DECLARE_INSN
 };
 #define INSN(code, fmt, ...) {#code, match_##code, mask_##code, fmt, __VA_ARGS__}
-
-// Fields for disasm_opcode_t::nonzero
-static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]: rlist >= 4
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
 // Entry order determines disassembly priority (first = highest after reversal).
@@ -1467,16 +1457,24 @@ static const disasm_opcode_t all_insns[] = {
   INSN(c_sh, "J/", EXT_ZCB),
   // zcb64_insns
   INSN(c_zext_w, "H", EXT_ZCB, RV64),
-  // zcmp32_insns
-  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
-  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
-  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
-  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  // zcmp32_insns: rlist 0-3 are reserved, so the rows match rlist 4-15 only
+  {"cm.push", MATCH_CM_PUSH | 0x40u, MASK_CM_PUSH | 0xc0u, "!2", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.push", MATCH_CM_PUSH | 0x80u, MASK_CM_PUSH | 0x80u, "!2", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.pop", MATCH_CM_POP | 0x40u, MASK_CM_POP | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.pop", MATCH_CM_POP | 0x80u, MASK_CM_POP | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.popret", MATCH_CM_POPRET | 0x40u, MASK_CM_POPRET | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.popret", MATCH_CM_POPRET | 0x80u, MASK_CM_POPRET | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x40u, MASK_CM_POPRETZ | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x80u, MASK_CM_POPRETZ | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
   // zcmp64_insns
-  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
-  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
-  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
-  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  {"cm.push", MATCH_CM_PUSH | 0x40u, MASK_CM_PUSH | 0xc0u, "!4", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.push", MATCH_CM_PUSH | 0x80u, MASK_CM_PUSH | 0x80u, "!4", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.pop", MATCH_CM_POP | 0x40u, MASK_CM_POP | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.pop", MATCH_CM_POP | 0x80u, MASK_CM_POP | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.popret", MATCH_CM_POPRET | 0x40u, MASK_CM_POPRET | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.popret", MATCH_CM_POPRET | 0x80u, MASK_CM_POPRET | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x40u, MASK_CM_POPRETZ | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x80u, MASK_CM_POPRETZ | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
   // zcmp_common_insns
   INSN(cm_mva01s, "VO", EXT_ZCMP),
   INSN(cm_mvsa01, "VO", EXT_ZCMP),
@@ -3512,8 +3510,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       args.push_back(nullptr);  // optional
       args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
     }
-    if (op.nonzero)
-      add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
@@ -3576,7 +3572,7 @@ void disassembler_t::build_probe_list(size_t idx)
   for (size_t i = 0; i < c.size(); i++)
     if (keep[i]) {
       const disasm_insn_t* insn = c[c.size() - 1 - i];
-      list.push_back({insn->get_mask(), insn->get_match(), insn->is_reserved() ? nullptr : insn});
+      list.push_back({insn->get_mask(), insn->get_match(), insn});
     }
 }
 
@@ -3667,25 +3663,13 @@ const disasm_insn_t* disassembler_t::lookup(insn_t insn) const
   return NULL;
 }
 
-size_t disassembler_t::chain_index(uint32_t match, uint32_t mask) const
-{
-  return (mask & MASK1) == MASK1 ? hash(match, MASK1) :
-         (mask & MASK2) == MASK2 ? hash(match, MASK2) :
-         HASH_SIZE;
-}
-
 void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
 {
-  add_to_chain(insn, chain_index(insn->get_match(), insn->get_mask()));
-}
+  size_t idx =
+    (insn->get_mask() & MASK1) == MASK1 ? hash(insn->get_match(), MASK1) :
+    (insn->get_mask() & MASK2) == MASK2 ? hash(insn->get_match(), MASK2) :
+    HASH_SIZE;
 
-void disassembler_t::add_reserved(uint32_t match, uint32_t mask, uint32_t insn_mask)
-{
-  add_to_chain(disasm_insn_t::reserved(match, mask), chain_index(match, insn_mask));
-}
-
-void disassembler_t::add_to_chain(disasm_insn_t* insn, size_t idx)
-{
   chain[idx].push_back(insn);
 
   // After construction, refresh the buckets whose probe includes this chain
