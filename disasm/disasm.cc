@@ -736,10 +736,13 @@ struct disasm_opcode_t {
   uint16_t ext;     // requirement, see requirement_met()
   xlen_req xlen;
   uint16_t ext2;    // a second requirement, also needed
+  uint32_t nonzero; // a field that must not be zero: its zero encodings are reserved
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
-                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE)
-    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2) {}
+                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
+                            uint32_t nonzero = 0)
+    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
+      nonzero(nonzero) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -924,6 +927,10 @@ enum : uint32_t {
   #undef DECLARE_INSN
 };
 #define INSN(code, fmt, ...) {#code, match_##code, mask_##code, fmt, __VA_ARGS__}
+
+// Fields for disasm_opcode_t::nonzero
+static const uint32_t NZ_CI_IMM = 0x1U << 12 | 0x1fU << 2;   // CI-format immediate
+static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immediate
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
 // Entry order determines disassembly priority (first = highest after reversal).
@@ -1398,10 +1405,10 @@ static const disasm_opcode_t all_insns[] = {
   {"c.jr", MATCH_C_JR, MASK_C_JR | MASK_CNZIMM6, "e", EXT_ZCA},
   {"c.jalr", MATCH_C_JALR, MASK_C_JALR | MASK_CNZIMM6, "e", EXT_ZCA},
   {"c.nop", MATCH_C_ADDI, MASK_C_ADDI | MASK_RD | MASK_CNZIMM6, "", EXT_ZCA},
-  {"c.addi16sp", MATCH_C_ADDI16SP, MASK_C_ADDI16SP | MASK_RD, "Nx", EXT_ZCA},
-  INSN(c_addi4spn, "JNn", EXT_ZCA),
+  {"c.addi16sp", MATCH_C_ADDI16SP, MASK_C_ADDI16SP | MASK_RD, "Nx", EXT_ZCA, ANY_XLEN, BASE, NZ_CI_IMM},
+  INSN(c_addi4spn, "JNn", EXT_ZCA, ANY_XLEN, BASE, NZ_CIW_IMM),
   INSN(c_li, "di", EXT_ZCA),
-  INSN(c_lui, "db", EXT_ZCA),
+  INSN(c_lui, "db", EXT_ZCA, ANY_XLEN, BASE, NZ_CI_IMM),
   INSN(c_addi, "di", EXT_ZCA),
   INSN(c_slli, "eh", EXT_ZCA),
   INSN(c_srli, "Hh", EXT_ZCA),
@@ -3504,6 +3511,8 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       add_reserved(op.match | 0x5000, mask | 0x7000, mask);
       add_reserved(op.match | 0x6000, mask | 0x7000, mask);
     }
+    if (op.nonzero)
+      add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
