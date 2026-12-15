@@ -688,6 +688,8 @@ enum : uint16_t {
   ZICFISS_ON,                   // Zicfiss reuses Zimop/Zcmop encodings
   NO_ZICFISS,
   IS_RV64_OR_ZCLSD,             // c.ld/c.sd and friends rather than c.flw/c.fsw
+  ZIHINTNTL_ON,                 // keeps ntl.* out of the non-strict pass: c.ntl.*
+                                // sit in an earlier lookup chain than c.add
 };
 
 // RV32/RV64 test the maximum XLEN, and the non-strict pass drops them.
@@ -714,6 +716,7 @@ static bool requirement_met(unsigned r, const isa_parser_t *isa, bool s)
     case ZICFISS_ON:         return on(EXT_ZICFISS);
     case NO_ZICFISS:         return !on(EXT_ZICFISS);
     case IS_RV64_OR_ZCLSD:   return isa->get_max_xlen() == 64 || on(EXT_ZCLSD);
+    case ZIHINTNTL_ON:       return on(EXT_ZIHINTNTL);
     default:                 return on(r) || !s;
   }
 }
@@ -967,7 +970,16 @@ static const disasm_opcode_t all_insns[] = {
   INSN(prefetch_r, "q", EXT_ZICBOP),
   INSN(prefetch_w, "q", EXT_ZICBOP),
   INSN(prefetch_i, "q", EXT_ZICBOP),
-  INSN(pause, ""),
+  // HINTs that their extensions name, like the prefetches above
+  INSN(pause, "", EXT_ZIHINTPAUSE),
+  {"ntl.p1", 0x00200033, 0xffffffff, "", ZIHINTNTL_ON},    // add x0, x0, x2
+  {"ntl.pall", 0x00300033, 0xffffffff, "", ZIHINTNTL_ON},  // add x0, x0, x3
+  {"ntl.s1", 0x00400033, 0xffffffff, "", ZIHINTNTL_ON},    // add x0, x0, x4
+  {"ntl.all", 0x00500033, 0xffffffff, "", ZIHINTNTL_ON},   // add x0, x0, x5
+  {"c.ntl.p1", 0x900a, 0xffff, "", ZIHINTNTL_ON, ANY_XLEN, EXT_ZCA},    // c.add x0, x2
+  {"c.ntl.pall", 0x900e, 0xffff, "", ZIHINTNTL_ON, ANY_XLEN, EXT_ZCA},  // c.add x0, x3
+  {"c.ntl.s1", 0x9012, 0xffff, "", ZIHINTNTL_ON, ANY_XLEN, EXT_ZCA},    // c.add x0, x4
+  {"c.ntl.all", 0x9016, 0xffff, "", ZIHINTNTL_ON, ANY_XLEN, EXT_ZCA},   // c.add x0, x5
   // base_load_store_insns
   INSN(lb, "do"),
   INSN(lbu, "do"),
