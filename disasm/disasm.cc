@@ -3500,6 +3500,9 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     if (has_rm(op)) {
       args.push_back(nullptr);  // optional
       args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
+      // rm values 101 and 110 are reserved
+      add_reserved(op.match | 0x5000, mask | 0x7000, mask);
+      add_reserved(op.match | 0x6000, mask | 0x7000, mask);
     }
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
@@ -3563,7 +3566,7 @@ void disassembler_t::build_probe_list(size_t idx)
   for (size_t i = 0; i < c.size(); i++)
     if (keep[i]) {
       const disasm_insn_t* insn = c[c.size() - 1 - i];
-      list.push_back({insn->get_mask(), insn->get_match(), insn});
+      list.push_back({insn->get_mask(), insn->get_match(), insn->is_reserved() ? nullptr : insn});
     }
 }
 
@@ -3654,13 +3657,25 @@ const disasm_insn_t* disassembler_t::lookup(insn_t insn) const
   return NULL;
 }
 
+size_t disassembler_t::chain_index(uint32_t match, uint32_t mask) const
+{
+  return (mask & MASK1) == MASK1 ? hash(match, MASK1) :
+         (mask & MASK2) == MASK2 ? hash(match, MASK2) :
+         HASH_SIZE;
+}
+
 void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
 {
-  size_t idx =
-    (insn->get_mask() & MASK1) == MASK1 ? hash(insn->get_match(), MASK1) :
-    (insn->get_mask() & MASK2) == MASK2 ? hash(insn->get_match(), MASK2) :
-    HASH_SIZE;
+  add_to_chain(insn, chain_index(insn->get_match(), insn->get_mask()));
+}
 
+void disassembler_t::add_reserved(uint32_t match, uint32_t mask, uint32_t insn_mask)
+{
+  add_to_chain(disasm_insn_t::reserved(match, mask), chain_index(match, insn_mask));
+}
+
+void disassembler_t::add_to_chain(disasm_insn_t* insn, size_t idx)
+{
   chain[idx].push_back(insn);
 
   // After construction, refresh the buckets whose probe includes this chain
