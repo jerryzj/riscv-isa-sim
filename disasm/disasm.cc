@@ -521,7 +521,11 @@ struct : public arg_t {
   }
 } v_simm5;
 
-struct : public arg_t {
+struct vtype_arg_t : public arg_t {
+  // vtype.altfmt (bit 8) is defined only with Zvfbfa or Zvfofp8min;
+  // without them it is a reserved bit like vtype[XLEN-2:9].
+  explicit vtype_arg_t(bool altfmt) : altfmt(altfmt) {}
+  const bool altfmt;
   std::string to_string(insn_t insn) const override {
     std::stringstream s;
     int sew = insn.v_sew();
@@ -532,7 +536,8 @@ struct : public arg_t {
     // if bit 31 is set, this is vsetivli and there is a 10-bit vtype, else this is vsetvli and there is an 11-bit vtype
     // If the provided vtype has reserved bits, or a reserved vsew (1xx) or
     // vlmul (100) value, display the hex version of the vtype instead
-    if ((newType >> 9) != 0 || (newType & 0x20) || (newType & 7) == 4) {
+    const int reserved = altfmt ? ~0x1ff : ~0xff;
+    if ((newType & reserved) != 0 || (newType & 0x20) || (newType & 7) == 4) {
       s << "0x" << std::hex << newType;
     } else {
       // vtype.altfmt selects the alternate format, e.g. e8alt
@@ -561,7 +566,8 @@ struct : public arg_t {
 
     return s.str();
   }
-} v_vtype;
+};
+static const vtype_arg_t v_vtype(true), v_vtype_noalt(false);
 
 struct : public arg_t {
   std::string to_string(insn_t UNUSED insn) const override {
@@ -677,6 +683,7 @@ enum : uint16_t {
   ZVKNHA_OR_ZVKNHB,
   ZVQWBDOTA8I_OR_16I,
   ZVQWDOTA8I_OR_16I,
+  ZVFBFA_OR_ZVFOFP8MIN,
   // also checked by the non-strict pass:
   ZICFISS_ON,                   // Zicfiss reuses Zimop/Zcmop encodings
   NO_ZICFISS,
@@ -703,6 +710,7 @@ static bool requirement_met(unsigned r, const isa_parser_t *isa, bool s)
     case ZVKNHA_OR_ZVKNHB:   return on(EXT_ZVKNHA) || on(EXT_ZVKNHB) || !s;
     case ZVQWBDOTA8I_OR_16I: return on(EXT_ZVQWBDOTA8I) || on(EXT_ZVQWBDOTA16I) || !s;
     case ZVQWDOTA8I_OR_16I:  return on(EXT_ZVQWDOTA8I) || on(EXT_ZVQWDOTA16I) || !s;
+    case ZVFBFA_OR_ZVFOFP8MIN: return on(EXT_ZVFBFA) || on(EXT_ZVFOFP8MIN) || !s;
     case ZICFISS_ON:         return on(EXT_ZICFISS);
     case NO_ZICFISS:         return !on(EXT_ZICFISS);
     case IS_RV64_OR_ZCLSD:   return isa->get_max_xlen() == 64 || on(EXT_ZCLSD);
@@ -786,7 +794,8 @@ static const struct { char code; const arg_t *arg; } fmt_chars[] = {
   {'5', &v_simm5},   // VECTOR signed 5-bit immediate
   {'6', &v_zimm6},   // VECTOR zero-extended 6-bit immediate (Zvbb ror/vror)
   {'L', &fli_imm},   // FLI float-constant index (Zfa fli.s/d/h)
-  {'W', &v_vtype},   // vtype field (vsetvli, vsetivli)
+  {'W', &v_vtype},   // vtype field (vsetvli, vsetivli), altfmt defined
+  {'^', &v_vtype_noalt}, // vtype field, altfmt reserved
   // Immediates — branch/jump targets
   {'p', &branch_target}, // B-type PC-relative branch target
   {'a', &jump_target},   // J-type PC-relative jump target (jal)
@@ -2432,8 +2441,10 @@ static const disasm_opcode_t all_insns[] = {
   INSN(mop_rr_7, "dst", EXT_ZIMOP),
 
   // VECTOR instructions (has_any_vector)
-  INSN(vsetivli, "dzW", ANY_V),
-  INSN(vsetvli, "dsW", ANY_V),
+  INSN(vsetivli, "dzW", ANY_V, ANY_XLEN, ZVFBFA_OR_ZVFOFP8MIN),
+  INSN(vsetvli, "dsW", ANY_V, ANY_XLEN, ZVFBFA_OR_ZVFOFP8MIN),
+  INSN(vsetivli, "dz^", ANY_V),
+  INSN(vsetvli, "ds^", ANY_V),
   INSN(vsetvl, "dst", ANY_V),
   INSN(vlm_v, "A(?k", ANY_V),
   INSN(vsm_v, "G(?k", ANY_V),
