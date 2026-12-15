@@ -154,6 +154,21 @@ struct : public arg_t {
   }
 } rm;
 
+// The rounding mode of an FP operation, left out when it is the default:
+// DYN for most operations, and RNE for the ones the rounding mode cannot
+// affect, such as widening conversions (rm_exact), as LLVM prints them.
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return insn.rm() == 7 ? "" : frm_name(insn.rm());
+  }
+} rm_opt;
+
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return insn.rm() == 0 ? "" : frm_name(insn.rm());
+  }
+} rm_exact;
+
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
     return fpr_name[insn.rd()];
@@ -3433,6 +3448,35 @@ static const char *zfinx_fmt(const char *fmt)
   return fmt;
 }
 
+// Does this FP operation have an rm field (bits 14:12 not part of its
+// opcode)? Its rounding mode is then printed as an optional last operand.
+static bool has_rm(const disasm_opcode_t& op)
+{
+  switch (op.match & 0x7f) {
+    case 0x43: case 0x47: case 0x4b: case 0x4f:  // FMADD, FMSUB, FNMSUB, FNMADD
+    case 0x53:                                   // OP-FP
+      return !(op.mask & 0x7000);
+  }
+  return false;
+}
+
+// Conversions that are always exact. The rounding mode cannot change their
+// result, and software should encode RNE (f-st-ext.adoc, "Some instructions,
+// including widening conversions, have the rm field but are nevertheless
+// mathematically unaffected by the rounding mode").
+static bool rm_unaffected(const char *name)
+{
+  static const char *const exact[] = {
+    "fcvt_d_s", "fcvt_d_w", "fcvt_d_wu", "fcvt_q_s", "fcvt_q_d", "fcvt_q_w",
+    "fcvt_q_wu", "fcvt_q_l", "fcvt_q_lu", "fcvt_s_h", "fcvt_d_h", "fcvt_q_h",
+    "fcvt_s_bf16",
+  };
+  for (const char *e : exact)
+    if (strcmp(name, e) == 0)
+      return true;
+  return false;
+}
+
 void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 {
   const bool zfinx = isa->extension_enabled(EXT_ZFINX);
@@ -3452,7 +3496,12 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     uint32_t mask = op.mask;
     if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
     if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
-    add_insn(new disasm_insn_t(op.name, op.match, mask, parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt)));
+    std::vector<const arg_t*> args = parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt);
+    if (has_rm(op)) {
+      args.push_back(nullptr);  // optional
+      args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
+    }
+    add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
 
