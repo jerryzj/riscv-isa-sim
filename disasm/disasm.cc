@@ -738,12 +738,14 @@ struct disasm_opcode_t {
   xlen_req xlen;
   uint16_t ext2;    // a second requirement, also needed
   uint32_t nonzero; // a field that must not be zero: its zero encodings are reserved
+  uint32_t zero;    // bits that must be zero, such as the low bits of an aligned
+                    // register group: the encodings with any of them set are reserved
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
                             uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
-                            uint32_t nonzero = 0)
+                            uint32_t nonzero = 0, uint32_t zero = 0)
     : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
-      nonzero(nonzero) {}
+      nonzero(nonzero), zero(zero) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -929,6 +931,10 @@ enum : uint32_t {
 static const uint32_t NZ_RD = 0x1fU << 7;                    // rd, or rs1 of CR-format c.jr
 static const uint32_t NZ_CI_IMM = 0x1U << 12 | 0x1fU << 2;   // CI-format immediate
 static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immediate
+
+// Fields for disasm_opcode_t::zero: a group of n vector registers must
+// start at a multiple of n
+static constexpr uint32_t VD_GROUP(unsigned n) { return (n - 1) << 7; }   // vd, vs3
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
 // Entry order determines disassembly priority (first = highest after reversal).
@@ -2411,9 +2417,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vlm_v, "A(?k", ANY_V),
   INSN(vsm_v, "G(?k", ANY_V),
   {"vs1r.v", MATCH_VS1R_V, MASK_VS1R_V | (0x7ul<<29), "G(", ANY_V},
-  {"vs2r.v", MATCH_VS2R_V, MASK_VS2R_V | (0x7ul<<29), "G(", ANY_V},
-  {"vs4r.v", MATCH_VS4R_V, MASK_VS4R_V | (0x7ul<<29), "G(", ANY_V},
-  {"vs8r.v", MATCH_VS8R_V, MASK_VS8R_V | (0x7ul<<29), "G(", ANY_V},
+  {"vs2r.v", MATCH_VS2R_V, MASK_VS2R_V | (0x7ul<<29), "G(", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2)},
+  {"vs4r.v", MATCH_VS4R_V, MASK_VS4R_V | (0x7ul<<29), "G(", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4)},
+  {"vs8r.v", MATCH_VS8R_V, MASK_VS8R_V | (0x7ul<<29), "G(", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8)},
   INSN(vadd_vv, "ACB?k", ANY_V),
   INSN(vadd_vx, "ACs?k", ANY_V),
   INSN(vadd_vi, "AC5?k", ANY_V),
@@ -2813,18 +2819,18 @@ static const disasm_opcode_t all_insns[] = {
   {"vl1re16.v", MATCH_VL1RE16_V, MASK_VL1RE16_V | (0x7ul<<29), "A(?k", ANY_V},
   {"vl1re32.v", MATCH_VL1RE32_V, MASK_VL1RE32_V | (0x7ul<<29), "A(?k", ANY_V},
   {"vl1re64.v", MATCH_VL1RE64_V, MASK_VL1RE64_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl2re8.v", MATCH_VL2RE8_V, MASK_VL2RE8_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl2re16.v", MATCH_VL2RE16_V, MASK_VL2RE16_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl2re32.v", MATCH_VL2RE32_V, MASK_VL2RE32_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl2re64.v", MATCH_VL2RE64_V, MASK_VL2RE64_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl4re8.v", MATCH_VL4RE8_V, MASK_VL4RE8_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl4re16.v", MATCH_VL4RE16_V, MASK_VL4RE16_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl4re32.v", MATCH_VL4RE32_V, MASK_VL4RE32_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl4re64.v", MATCH_VL4RE64_V, MASK_VL4RE64_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl8re8.v", MATCH_VL8RE8_V, MASK_VL8RE8_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl8re16.v", MATCH_VL8RE16_V, MASK_VL8RE16_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl8re32.v", MATCH_VL8RE32_V, MASK_VL8RE32_V | (0x7ul<<29), "A(?k", ANY_V},
-  {"vl8re64.v", MATCH_VL8RE64_V, MASK_VL8RE64_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl2re8.v", MATCH_VL2RE8_V, MASK_VL2RE8_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2)},
+  {"vl2re16.v", MATCH_VL2RE16_V, MASK_VL2RE16_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2)},
+  {"vl2re32.v", MATCH_VL2RE32_V, MASK_VL2RE32_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2)},
+  {"vl2re64.v", MATCH_VL2RE64_V, MASK_VL2RE64_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2)},
+  {"vl4re8.v", MATCH_VL4RE8_V, MASK_VL4RE8_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4)},
+  {"vl4re16.v", MATCH_VL4RE16_V, MASK_VL4RE16_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4)},
+  {"vl4re32.v", MATCH_VL4RE32_V, MASK_VL4RE32_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4)},
+  {"vl4re64.v", MATCH_VL4RE64_V, MASK_VL4RE64_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4)},
+  {"vl8re8.v", MATCH_VL8RE8_V, MASK_VL8RE8_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8)},
+  {"vl8re16.v", MATCH_VL8RE16_V, MASK_VL8RE16_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8)},
+  {"vl8re32.v", MATCH_VL8RE32_V, MASK_VL8RE32_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8)},
+  {"vl8re64.v", MATCH_VL8RE64_V, MASK_VL8RE64_V | (0x7ul<<29), "A(?k", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8)},
 
   // VECTOR segment load/store (9 types × 8 element widths × 8 nf values)
   {"vle8.v", MATCH_VLE8_V, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
@@ -3206,6 +3212,8 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     }
     if (op.nonzero)
       add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
+    for (uint32_t z = op.zero; z; z &= z - 1)
+      add_reserved(op.match | (z & -z), mask | (z & -z), mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
