@@ -9,8 +9,10 @@
 #include <cstdarg>
 #include <sstream>
 #include <cstdlib>
-// For std::reverse:
+#include <cstring>
+// For std::reverse and std::array:
 #include <algorithm>
+#include <array>
 
 #ifdef __GNUC__
 # pragma GCC diagnostic ignored "-Wunused-variable"
@@ -641,2654 +643,2823 @@ struct : public arg_t {
   }
 } rcon;
 
-typedef struct {
-  reg_t match;
-  reg_t mask;
-  const char *fmt;
-  std::vector<const arg_t*>& arg;
-} custom_fmt_t;
-
 std::string disassembler_t::disassemble(insn_t insn) const
 {
   const disasm_insn_t* disasm_insn = lookup(insn);
   return disasm_insn ? disasm_insn->to_string(insn) : "unknown";
 }
 
-static void NOINLINE add_noarg_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
+// ---------------------------------------------------------------------------
+// Extension requirements for the flat opcode table, like binutils'
+// riscv_insn_class. A requirement is an isa_extension_t ('M', EXT_ZBA, ...),
+// BASE for none, or one of the conditions below that no single extension
+// expresses. The non-strict pass treats a requirement as met, except the
+// ones that choose between encodings that several extensions share.
+// ---------------------------------------------------------------------------
+enum : uint16_t {
+  BASE = 0,
+  ANY_V = NUM_ISA_EXTENSIONS,   // V or any Zve*
+  F_OR_ZFINX,
+  D_OR_ZDINX,
+  ZFH_OR_ZVFH,
+  ZBB_OR_ZBKB,
+  ZKND_OR_ZKNE,
+  ZVKNHA_OR_ZVKNHB,
+  ZVQWBDOTA8I_OR_16I,
+  ZVQWDOTA8I_OR_16I,
+  // also checked by the non-strict pass:
+  ZICFISS_ON,                   // Zicfiss reuses Zimop/Zcmop encodings
+  NO_ZICFISS,
+  IS_RV64_OR_ZCLSD,             // c.ld/c.sd and friends rather than c.flw/c.fsw
+};
+
+// RV32/RV64 test the maximum XLEN, and the non-strict pass drops them.
+// IS_RV32/IS_RV64 hold in both passes: those encodings mean different
+// instructions on RV32 and RV64. STRICT_RV32 is RV32 in the strict pass only.
+enum xlen_req : uint8_t { ANY_XLEN, RV32, RV64, IS_RV32, IS_RV64, STRICT_RV32 };
+
+static bool requirement_met(unsigned r, const isa_parser_t *isa, bool s)
 {
-  d->add_insn(new disasm_insn_t(name, match, mask, {}));
-}
-
-static void NOINLINE add_rtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1, &xrs2}));
-}
-
-static void NOINLINE add_r1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1}));
-}
-
-static void NOINLINE add_r3type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1, &xrs2, &xrs3}));
-}
-
-// RV32 P-extension register pair instruction types
-// Type 1: rdp only (widening: result is pair, sources are normal regs)
-static void NOINLINE add_rtype_rdp_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd_p, &xrs1, &xrs2}));
-}
-
-// Type 1 variant: rdp + rs1 only (for unary widening ops)
-static void NOINLINE add_r1type_rdp_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd_p, &xrs1}));
-}
-
-// Type 1 variant: rdp + rs1 + imm (for widening immediate ops)
-// Type 2: rs1p only (narrowing: source is pair, result is normal reg)
-static void NOINLINE add_rtype_rs1p_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1_p, &xrs2}));
-}
-
-// Type 3: rdp + rs1p (both pairs, with scalar rs2)
-static void NOINLINE add_rtype_rdp_rs1p_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd_p, &xrs1_p, &xrs2}));
-}
-
-// Type 3 variant: rdp + rs1p only (for unary doubleword ops)
-static void NOINLINE add_r1type_rdp_rs1p_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd_p, &xrs1_p}));
-}
-
-// Type 4: rdp + rs1p + rs2p (all three are register pairs)
-static void NOINLINE add_rtype_pair_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd_p, &xrs1_p, &xrs2_p}));
-}
-
-static void NOINLINE add_itype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1, &imm}));
-}
-
-static void NOINLINE add_itype_shift_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &xrs1, &shamt}));
-}
-
-static void NOINLINE add_xload_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &load_address}));
-}
-
-static void NOINLINE add_xstore_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrs2, &store_address}));
-}
-
-static void NOINLINE add_fload_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &load_address}));
-}
-
-static void NOINLINE add_fstore_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frs2, &store_address}));
-}
-
-static void NOINLINE add_xamo_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  const char *suffix[] = {"", ".rl", ".aq", ".aqrl"};
-  char new_name[128];
-  uint32_t new_mask = mask | (0x3 << 25);
-  uint32_t new_match;
-
-  for (uint32_t idx = 0; idx < sizeof(suffix) / sizeof(suffix[0]); ++idx) {
-    snprintf(new_name, sizeof(new_name), "%s%s", name, suffix[idx]);
-    new_match = match | (idx << 25);
-
-    d->add_insn(new disasm_insn_t(new_name, new_match, new_mask, {&xrd, &xrs2, &base_only_address}));
+  const auto on = [&](unsigned e) { return isa->extension_enabled(isa_extension_t(e)); };
+  switch (r) {
+    case BASE:               return true;
+    case ANY_V:              return isa->has_any_vector() || !s;
+    case F_OR_ZFINX:         return on('F') || on(EXT_ZFINX) || !s;
+    case D_OR_ZDINX:         return on('D') || on(EXT_ZDINX) || !s;
+    case ZFH_OR_ZVFH:        return on(EXT_ZFH) || on(EXT_ZVFH) || !s;
+    case ZBB_OR_ZBKB:        return on(EXT_ZBB) || on(EXT_ZBKB) || !s;
+    case ZKND_OR_ZKNE:       return on(EXT_ZKND) || on(EXT_ZKNE) || !s;
+    case ZVKNHA_OR_ZVKNHB:   return on(EXT_ZVKNHA) || on(EXT_ZVKNHB) || !s;
+    case ZVQWBDOTA8I_OR_16I: return on(EXT_ZVQWBDOTA8I) || on(EXT_ZVQWBDOTA16I) || !s;
+    case ZVQWDOTA8I_OR_16I:  return on(EXT_ZVQWDOTA8I) || on(EXT_ZVQWDOTA16I) || !s;
+    case ZICFISS_ON:         return on(EXT_ZICFISS);
+    case NO_ZICFISS:         return !on(EXT_ZICFISS);
+    case IS_RV64_OR_ZCLSD:   return isa->get_max_xlen() == 64 || on(EXT_ZCLSD);
+    default:                 return on(r) || !s;
   }
 }
 
-static void NOINLINE add_xlr_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
+static bool xlen_met(xlen_req x, const isa_parser_t *isa, bool s)
 {
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &base_only_address}));
+  const unsigned xlen = isa->get_max_xlen();
+  switch (x) {
+    case ANY_XLEN:    return true;
+    case RV32:        return xlen == 32 || !s;
+    case RV64:        return xlen == 64 || !s;
+    case IS_RV32:     return xlen == 32;
+    case IS_RV64:     return xlen == 64;
+    case STRICT_RV32: return xlen == 32 && s;
+  }
+  return false;
 }
 
-static void NOINLINE add_xlr_aqrl_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  const char *suffix[] = {"", ".rl", ".aq", ".aqrl"};
-  char new_name[128];
-  uint32_t new_mask = mask | (0x3 << 25);
+struct disasm_opcode_t {
+  const char *name;
+  uint32_t match;
+  uint32_t mask;
+  const char *fmt;
+  uint16_t ext;     // requirement, see requirement_met()
+  xlen_req xlen;
+  uint16_t ext2;    // a second requirement, also needed
 
-  for (uint32_t idx = 0; idx < sizeof(suffix) / sizeof(suffix[0]); ++idx) {
-    snprintf(new_name, sizeof(new_name), "%s%s", name, suffix[idx]);
-    d->add_insn(new disasm_insn_t(new_name, match | (idx << 25), new_mask, {&xrd, &base_only_address}));
+  constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
+                            uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE)
+    : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2) {}
+
+  bool enabled(const isa_parser_t *isa, bool strict) const
+  {
+    return requirement_met(ext, isa, strict) && requirement_met(ext2, isa, strict) && xlen_met(xlen, isa, strict);
+  }
+};
+
+// Explicit format-character → arg_t* mapping table.
+// This struct array is the definitive reference for all format characters —
+// the lookup array is derived from it, so there is no hidden mapping elsewhere.
+// '?' is the optional-argument marker and is handled separately in parse_fmt.
+static const struct { char code; const arg_t *arg; } fmt_chars[] = {
+  // Integer registers (follows binutils riscv-dis.c convention)
+  {'d', &xrd},    // rd   — integer destination
+  {'s', &xrs1},   // rs1  — integer source 1
+  {'t', &xrs2},   // rs2  — integer source 2
+  {'r', &xrs3},   // rs3  — integer source 3 (R4-type, e.g. fmadd)
+  // Floating-point registers
+  {'D', &frd},    // frd  — FP destination
+  {'S', &frs1},   // frs1 — FP source 1
+  {'T', &frs2},   // frs2 — FP source 2
+  {'R', &frs3},   // frs3 — FP source 3 (FP fused multiply-add)
+  // Vector registers
+  {'A', &vd},     // vd   — VECTOR destination
+  {'B', &vs1},    // vs1  — VECTOR source 1
+  {'C', &vs2},    // vs2  — VECTOR source 2
+  {'[', &bdota_vs2}, // vs2 group base (Zvbdota)
+  {']', &bdota_ci},  // ci field (Zvbdota)
+  {'G', &vs3},    // vs3  — VECTOR source 3 (VECTOR store data)
+  // P-extension register pairs (even-numbered registers)
+  {'P', &xrd_p},  // rdp  — integer register pair destination
+  {'Q', &xrs1_p}, // rs1p — integer register pair source 1
+  {'U', &xrs2_p}, // rs2p — integer register pair source 2
+  // Immediates — standard
+  {'j', &imm},       // I-type signed immediate (addi, lw, jalr, ...)
+  {'Z', &shamt},     // shift amount, fixed width (slliw, P-extension, ...)
+  {'~', &shamt},     // XLEN-wide shift amount (slli, srli, srai, ...)
+  {'u', &bigimm},    // U-type upper immediate >> 12, hex (lui, auipc)
+  {'z', &zimm5},     // zero-extended 5-bit immediate (CSR uimm, vsetivli)
+  // Immediates — VECTOR
+  {'5', &v_simm5},   // VECTOR signed 5-bit immediate
+  {'6', &v_zimm6},   // VECTOR zero-extended 6-bit immediate (Zvbb ror/vror)
+  {'L', &fli_imm},   // FLI float-constant index (Zfa fli.s/d/h)
+  {'W', &v_vtype},   // vtype field (vsetvli, vsetivli)
+  // Immediates — branch/jump targets
+  {'p', &branch_target}, // B-type PC-relative branch target
+  {'a', &jump_target},   // J-type PC-relative jump target (jal)
+  // Immediates — other
+  {'>', &b_imm5},    // branch immediate (Zibi beqi/bnei)
+  // Immediates — P-extension
+  {'7', &p_imm8},       // packed 8-bit immediate
+  {'$', &p_imm10csl},   // packed 10-bit immediate (left-shift)
+  {'%', &p_imm10csr},   // packed 10-bit immediate (right-shift)
+  {'&', &p_imm10csrw},  // packed 10-bit immediate (right-shift, wider)
+  // Shamt variants (width-specific shift amounts for P-extension)
+  {'\'', &shamtd},  // 64-bit shamt
+  {'<',  &shamtw},  // 32-bit shamt
+  {';',  &shamth},  // 16-bit shamt
+  {':',  &shamtb},  // 8-bit  shamt
+  // Scalar crypto arguments
+  {'-', &bs},    // AES byte-select (aes32dsi, aes32esi, sm4ed, sm4ks)
+  {'+', &rcon},  // AES round constant (aes64ks1i)
+  // Memory addresses
+  {'o', &load_address},       // imm(rs1)  — load  offset+base
+  {'q', &store_address},      // imm(rs1)  — store offset+base
+  {'(', &base_only_address},  // (rs1)     — base-only (AMO, VECTOR)
+  {')', &base_rs2_address},   // (rs2)     — base-only in rs2 (Zilx)
+  // CSR / special
+  {'E', &csr},            // CSR register number
+  {'m', &rm},             // floating-point rounding mode
+  {'I', &iorw},           // fence predecessor/successor bits
+  {'0', &x0},             // literal x0 (vmv.x.s, vmv.s.x)
+  // Vector mask operands
+  {'k', &vm},   // optional mask (v0.t or absent)
+  {'K', &v0},   // literal v0 (vadc, vsbc, vmerge destination mask)
+  // RVC — full-width registers (5-bit fields in CR/CI formats)
+  {'e', &rvc_rs1},     // rs1  5-bit (c.jr, c.jalr, c.slli, ...)
+  {'f', &rvc_rs2},     // rs2  5-bit (c.mv, c.add, c.swsp, ...)
+  {'F', &rvc_fp_rs2},  // frs2 5-bit (c.fswsp, c.fsdsp)
+  // RVC — compressed registers (3-bit CL/CS/CA/CB fields, offset by 8)
+  {'H', &rvc_rs1s},    // rs1' 3-bit (c.lw, c.sw, c.add, c.sub, ...)
+  {'J', &rvc_rs2s},    // rs2' 3-bit
+  {'#', &rvc_fp_rs2s}, // frs2' 3-bit (c.flw, c.fld, ...)
+  // RVC — fixed-register aliases
+  {'N', &rvc_sp},   // x2  (sp)  — c.lwsp, c.ldsp, c.addi16sp
+  {'X', &rvc_ra},   // x1  (ra)  — c.sspush
+  {'Y', &rvc_t0},   // x5  (t0)  — c.sspopchk
+  {'V', &rvc_r1s},  // first  register of cm.mva01s / cm.mvsa01
+  {'O', &rvc_r2s},  // second register of cm.mva01s / cm.mvsa01
+  // RVC — immediates
+  {'i', &rvc_imm},             // general nzimm6
+  {'n', &rvc_addi4spn_imm},    // c.addi4spn (nzuimm8)
+  {'x', &rvc_addi16sp_imm},    // c.addi16sp (nzimm10)
+  {'l', &rvc_lwsp_imm},        // c.lwsp (uimm6)
+  {'h', &rvc_shamt},           // c.slli/c.srli/c.srai shamt
+  {'b', &rvc_uimm},            // c.lui upper immediate
+  // RVC — memory addresses
+  {'@', &rvc_lwsp_address},  // uimm6(sp) — c.lwsp
+  {'M', &rvc_ldsp_address},  // uimm6(sp) — c.ldsp
+  {'_', &rvc_swsp_address},  // uimm6(sp) — c.swsp
+  {'g', &rvc_sdsp_address},  // uimm6(sp) — c.sdsp
+  {'c', &rvc_lw_address},    // uimm5(rs1') — c.lw / c.sw
+  {'v', &rvc_ld_address},    // uimm5(rs1') — c.ld / c.sd
+  // RVC — branch/jump targets
+  {'y', &rvc_branch_target}, // c.beqz / c.bnez target
+  {'w', &rvc_jump_target},   // c.j target
+  // Zcmp push/pop
+  {'1', &rvcm_jt_index},          // cm.jt / cm.jalt index
+  {'!', &rvcm_pushpop_rlist},     // {ra, s0-sN} register list
+  {'2', &rvcm_push_stack_adj_32}, // stack adjustment (push, RV32)
+  {'4', &rvcm_push_stack_adj_64}, // stack adjustment (push, RV64)
+  {'3', &rvcm_pop_stack_adj_32},  // stack adjustment (pop,  RV32)
+  {'8', &rvcm_pop_stack_adj_64},  // stack adjustment (pop,  RV64)
+  // Zcb byte/halfword addresses
+  {'*', &rvb_b_address}, // byte-scaled offset (c.lbu, c.sb)
+  {'/', &rvb_h_address}, // halfword-scaled offset (c.lhu, c.lh, c.sh)
+};
+
+// Build an O(1) lookup array from the explicit fmt_chars table above.
+static const arg_t *fmt_char_to_arg(char c)
+{
+  static const auto lut = []() {
+    std::array<const arg_t*, 128> t{};
+    for (const auto& e : fmt_chars) {
+      assert(t[(uint8_t)e.code] == nullptr && "duplicate format character");
+      t[(uint8_t)e.code] = e.arg;
+    }
+    return t;
+  }();
+  return static_cast<unsigned char>(c) < 128 ? lut[static_cast<unsigned char>(c)] : nullptr;
+}
+
+static std::vector<const arg_t *> parse_fmt(const char *fmt)
+{
+  std::vector<const arg_t *> args;
+  for (const char *p = fmt; *p; p++) {
+    if (*p == '?') { args.push_back(opt); continue; }
+    const arg_t *a = fmt_char_to_arg(*p);
+    assert(a != nullptr);
+    args.push_back(a);
+  }
+  return args;
+}
+
+// Vector segment/element-width encoding constants
+// SEG(n): encodes n segments into the nf field (bits 31:29); seg2 → NF=1, seg8 → NF=7
+static constexpr uint32_t SEG(unsigned n) { return (n-1U) << 29; }
+static constexpr uint32_t MASK_NF  = 0x7U << 29;   // nf field mask
+static constexpr uint32_t EW16   = 0x00005000U;  // eew=101
+static constexpr uint32_t EW32   = 0x00006000U;  // eew=110
+static constexpr uint32_t EW64   = 0x00007000U;  // eew=111
+static constexpr uint32_t EW128  = 0x10000000U;  // mew=1, eew=000
+static constexpr uint32_t EW256  = 0x10005000U;  // mew=1, eew=101
+static constexpr uint32_t EW512  = 0x10006000U;  // mew=1, eew=110
+static constexpr uint32_t EW1024 = 0x10007000U;  // mew=1, eew=111
+
+// Register-field match constants: encode a specific register number into a field.
+static constexpr uint32_t MATCH_RD_RA  = 1U << 7;   // rd = x1 (ra)
+static constexpr uint32_t MATCH_RS1_RA = 1U << 15;  // rs1 = x1 (ra)
+
+// AMO ordering bits (bit 26 = aq, bit 25 = rl), like binutils OP_MASK_AQ/RL
+static constexpr uint32_t MASK_RL   = 1U << 25; // release bit
+static constexpr uint32_t MASK_AQ   = 1U << 26; // acquire bit
+static constexpr uint32_t MASK_AQRL = MASK_AQ | MASK_RL; // both aq+rl bits
+
+// Field mask constants (like binutils MASK_RS2 defined in riscv-opc.c).
+// Used in all_insns[] to add extra match constraints for pseudo-instructions.
+static constexpr uint32_t MASK_RD  = 0x1fU << 7;    // bits 11:7  (rd field)
+static constexpr uint32_t MASK_RS1 = 0x1fU << 15;   // bits 19:15 (rs1 field)
+static constexpr uint32_t MASK_RS2 = 0x1fU << 20;   // bits 24:20 (rs2 field)
+static constexpr uint32_t MASK_IMM = 0xfffU << 20;  // bits 31:20 (I-type imm)
+// Compressed instruction field masks
+static constexpr uint32_t MASK_CRS2    = 0x1fU << 2;             // bits 6:2
+static constexpr uint32_t MASK_CNZIMM6 = MASK_CRS2 | (1U << 12); // nzimm6 field
+
+// match_<insn> and mask_<insn> for every instruction in encoding.h, so that a
+// row whose name, match and mask all come from there is just INSN(code, ...).
+enum : uint32_t {
+  #define DECLARE_INSN(code, match, mask) match_##code = (match), mask_##code = (mask),
+  #include "encoding.h"
+  #undef DECLARE_INSN
+};
+#define INSN(code, fmt, ...) {#code, match_##code, mask_##code, fmt, __VA_ARGS__}
+
+// Single flat opcode table (like binutils riscv_opcodes[]).
+// Entry order determines disassembly priority (first = highest after reversal).
+static const disasm_opcode_t all_insns[] = {
+  // highest-priority exact matches
+  {"unimp", uint32_t(MATCH_CSRRW|(CSR_CYCLE<<20)), 0xffffffff, ""},
+  {"c.unimp", 0, 0xffff, ""},
+  // prefetch_insns
+  INSN(prefetch_r, "q"),
+  INSN(prefetch_w, "q"),
+  INSN(prefetch_i, "q"),
+  INSN(pause, ""),
+  // base_load_store_insns
+  INSN(lb, "do"),
+  INSN(lbu, "do"),
+  INSN(lh, "do"),
+  INSN(lhu, "do"),
+  INSN(lw, "do"),
+  INSN(sb, "tq"),
+  INSN(sh, "tq"),
+  INSN(sw, "tq"),
+  // rv64_load_store_insns
+  INSN(lwu, "do", BASE, RV64),
+  INSN(ld, "do", BASE, RV64),
+  INSN(sd, "tq", BASE, RV64),
+  // zacas64_insns: amocas.q is with the other AMOs below
+  // zawrs_insns
+  INSN(wrs_sto, "", EXT_ZAWRS),
+  INSN(wrs_nto, "", EXT_ZAWRS),
+  // zilx_insns: lxb/lxbu are pseudoinstructions for lxsb/lxsbu, so they come first
+  {"lxb", MATCH_LXSB, MASK_LXSB, "d)s", EXT_ZILX},
+  {"lxbu", MATCH_LXSBU, MASK_LXSBU, "d)s", EXT_ZILX},
+  INSN(lxh, "d)s", EXT_ZILX),
+  INSN(lxw, "d)s", EXT_ZILX),
+  INSN(lxhu, "d)s", EXT_ZILX),
+  INSN(lxsb, "d)s", EXT_ZILX),
+  INSN(lxsh, "d)s", EXT_ZILX),
+  INSN(lxsw, "d)s", EXT_ZILX),
+  INSN(lxsbu, "d)s", EXT_ZILX),
+  INSN(lxshu, "d)s", EXT_ZILX),
+  INSN(lxd, "d)s", EXT_ZILX, RV64),
+  INSN(lxwu, "d)s", EXT_ZILX, RV64),
+  INSN(lxsd, "d)s", EXT_ZILX, RV64),
+  INSN(lxswu, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwb, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwh, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuww, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwd, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwbu, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwhu, "d)s", EXT_ZILX, RV64),
+  INSN(lxsuwwu, "d)s", EXT_ZILX, RV64),
+  // zicfilp_insns
+  INSN(lpad, "u", EXT_ZICFILP),
+  // jump_insns
+  {"j", MATCH_JAL, MASK_JAL | MASK_RD, "a"},
+  {"jal", MATCH_JAL | MATCH_RD_RA, MASK_JAL | MASK_RD, "a"},
+  INSN(jal, "da"),
+  {"ret", MATCH_JALR | MATCH_RS1_RA, MASK_JALR | MASK_RD | MASK_RS1 | MASK_IMM, ""},
+  {"jr", MATCH_JALR, MASK_JALR | MASK_RD | MASK_IMM, "s"},
+  {"jalr", MATCH_JALR | MATCH_RD_RA, MASK_JALR | MASK_RD | MASK_IMM, "s"},
+  INSN(jalr, "dsj"),
+  // branch_insns
+  {"beqz", MATCH_BEQ, MASK_BEQ | MASK_RS2, "sp"},
+  {"bnez", MATCH_BNE, MASK_BNE | MASK_RS2, "sp"},
+  {"bltz", MATCH_BLT, MASK_BLT | MASK_RS2, "sp"},
+  {"bgez", MATCH_BGE, MASK_BGE | MASK_RS2, "sp"},
+  INSN(beq, "stp"),
+  INSN(bne, "stp"),
+  INSN(blt, "stp"),
+  INSN(bge, "stp"),
+  INSN(bltu, "stp"),
+  INSN(bgeu, "stp"),
+  // utype_insns
+  INSN(lui, "du"),
+  INSN(auipc, "du"),
+  // base_int_insns
+  // nop: addi x0,x0,0
+  {"nop", MATCH_ADDI, MASK_ADDI | MASK_RD | MASK_RS1 | MASK_IMM, ""},
+  // li: addi rd, x0, imm  (mask_rs1 = 0xf8000 locks rs1=0)
+  {"li", MATCH_ADDI, MASK_ADDI | MASK_RS1, "dj"},
+  // mv: addi rd, rs1, 0  (mask_imm locks imm=0)
+  {"mv", MATCH_ADDI, MASK_ADDI | MASK_IMM, "ds"},
+  INSN(addi, "dsj"),
+  INSN(slti, "dsj"),
+  // seqz: sltiu rd, rs1, 1
+  {"seqz", MATCH_SLTIU | (1u << 20), MASK_SLTIU | MASK_IMM, "ds"},
+  INSN(sltiu, "dsj"),
+  // not: xori rd, rs1, -1  (imm=0xfff=-1)
+  {"not", MATCH_XORI | MASK_IMM, MASK_XORI | MASK_IMM, "ds"},
+  INSN(xori, "dsj"),
+  INSN(slli, "ds~"),
+  INSN(srli, "ds~"),
+  INSN(srai, "ds~"),
+  INSN(ori, "dsj"),
+  INSN(andi, "dsj"),
+  INSN(add, "dst"),
+  INSN(sub, "dst"),
+  INSN(sll, "dst"),
+  INSN(slt, "dst"),
+  // snez: sltu rd, x0, rs2  (mask_rs1 locks rs1=0)
+  {"snez", MATCH_SLTU, MASK_SLTU | MASK_RS1, "dt"},
+  INSN(sltu, "dst"),
+  INSN(xor, "dst"),
+  INSN(srl, "dst"),
+  INSN(sra, "dst"),
+  INSN(or, "dst"),
+  INSN(and, "dst"),
+  // rv64_int_insns
+  // sext.w: addiw rd, rs1, 0
+  {"sext.w", MATCH_ADDIW, MASK_ADDIW | MASK_IMM, "ds", BASE, RV64},
+  INSN(addiw, "dsj", BASE, RV64),
+  INSN(slliw, "dsZ", BASE, RV64),
+  INSN(srliw, "dsZ", BASE, RV64),
+  INSN(sraiw, "dsZ", BASE, RV64),
+  INSN(addw, "dst", BASE, RV64),
+  INSN(subw, "dst", BASE, RV64),
+  INSN(sllw, "dst", BASE, RV64),
+  INSN(srlw, "dst", BASE, RV64),
+  INSN(sraw, "dst", BASE, RV64),
+  // system_insns
+  INSN(ecall, ""),
+  INSN(ebreak, ""),
+  INSN(mret, ""),
+  INSN(dret, ""),
+  INSN(mnret, "", EXT_SMRNMI),
+  INSN(wfi, ""),
+  INSN(fence, "I"),
+  INSN(fence_i, ""),
+  // CSR pseudo-instructions (more specific masks first)
+  {"csrr", MATCH_CSRRS, MASK_CSRRS | MASK_RS1, "dE"},
+  {"csrw", MATCH_CSRRW, MASK_CSRRW | MASK_RD, "Es"},
+  {"csrs", MATCH_CSRRS, MASK_CSRRS | MASK_RD, "Es"},
+  {"csrc", MATCH_CSRRC, MASK_CSRRC | MASK_RD, "Es"},
+  {"csrwi", MATCH_CSRRWI, MASK_CSRRWI | MASK_RD, "Ez"},
+  {"csrsi", MATCH_CSRRSI, MASK_CSRRSI | MASK_RD, "Ez"},
+  {"csrci", MATCH_CSRRCI, MASK_CSRRCI | MASK_RD, "Ez"},
+  INSN(csrrw, "dEs"),
+  INSN(csrrs, "dEs"),
+  INSN(csrrc, "dEs"),
+  INSN(csrrwi, "dEz"),
+  INSN(csrrsi, "dEz"),
+  INSN(csrrci, "dEz"),
+  // s_ext_insns
+  INSN(sret, "", 'S'),
+  INSN(sfence_vma, "st", 'S'),
+  // m_ext_insns
+  INSN(mul, "dst", 'M'),
+  INSN(mulh, "dst", 'M'),
+  INSN(mulhu, "dst", 'M'),
+  INSN(mulhsu, "dst", 'M'),
+  INSN(div, "dst", 'M'),
+  INSN(divu, "dst", 'M'),
+  INSN(rem, "dst", 'M'),
+  INSN(remu, "dst", 'M'),
+  // m_ext64_insns
+  INSN(mulw, "dst", 'M', RV64),
+  INSN(divw, "dst", 'M', RV64),
+  INSN(divuw, "dst", 'M', RV64),
+  INSN(remw, "dst", 'M', RV64),
+  INSN(remuw, "dst", 'M', RV64),
+  // zba_insns
+  INSN(sh1add, "dst", EXT_ZBA),
+  INSN(sh2add, "dst", EXT_ZBA),
+  INSN(sh3add, "dst", EXT_ZBA),
+  // zba64_insns
+  INSN(slli_uw, "ds~", EXT_ZBA, RV64),
+  // zext.w: add.uw rd, rs1, zero  (mask_rs2 locks rs2=0)
+  {"zext.w", MATCH_ADD_UW, MASK_ADD_UW | MASK_RS2, "ds", EXT_ZBA, RV64},
+  INSN(add_uw, "dst", EXT_ZBA, RV64),
+  INSN(sh1add_uw, "dst", EXT_ZBA, RV64),
+  INSN(sh2add_uw, "dst", EXT_ZBA, RV64),
+  INSN(sh3add_uw, "dst", EXT_ZBA, RV64),
+  // zbb_insns
+  INSN(ror, "dst", EXT_ZBB),
+  INSN(rol, "dst", EXT_ZBB),
+  INSN(rori, "ds~", EXT_ZBB),
+  INSN(ctz, "ds", EXT_ZBB),
+  INSN(clz, "ds", EXT_ZBB),
+  INSN(cpop, "ds", EXT_ZBB),
+  INSN(min, "dst", EXT_ZBB),
+  INSN(minu, "dst", EXT_ZBB),
+  INSN(max, "dst", EXT_ZBB),
+  INSN(maxu, "dst", EXT_ZBB),
+  INSN(andn, "dst", EXT_ZBB),
+  INSN(orn, "dst", EXT_ZBB),
+  INSN(xnor, "dst", EXT_ZBB),
+  INSN(sext_b, "ds", EXT_ZBB),
+  INSN(sext_h, "ds", EXT_ZBB),
+  INSN(orc_b, "ds", EXT_ZBB),
+  // zbb64_insns
+  INSN(rorw, "dst", EXT_ZBB, RV64),
+  INSN(rolw, "dst", EXT_ZBB, RV64),
+  INSN(roriw, "dsZ", EXT_ZBB, RV64),
+  INSN(ctzw, "ds", EXT_ZBB, RV64),
+  INSN(clzw, "ds", EXT_ZBB, RV64),
+  INSN(cpopw, "ds", EXT_ZBB, RV64),
+  // zext.h: two entries keyed on the actual XLEN (even in the non-strict
+  // pass) — MATCH_PACK (RV32) and MATCH_PACKW (RV64)
+  {"zext.h", MATCH_PACK, MASK_PACK | MASK_RS2, "ds", EXT_ZBB, IS_RV32},
+  {"zext.h", MATCH_PACKW, MASK_PACKW | MASK_RS2, "ds", EXT_ZBB, IS_RV64},
+  // zbc_insns
+  INSN(clmul, "dst", EXT_ZBC),
+  INSN(clmulh, "dst", EXT_ZBC),
+  INSN(clmulr, "dst", EXT_ZBC),
+  // zbs_insns
+  INSN(bclr, "dst", EXT_ZBS),
+  INSN(binv, "dst", EXT_ZBS),
+  INSN(bset, "dst", EXT_ZBS),
+  INSN(bext, "dst", EXT_ZBS),
+  INSN(bclri, "ds~", EXT_ZBS),
+  INSN(binvi, "ds~", EXT_ZBS),
+  INSN(bseti, "ds~", EXT_ZBS),
+  INSN(bexti, "ds~", EXT_ZBS),
+  // zbkb_insns
+  INSN(brev8, "ds", EXT_ZBKB),
+  INSN(pack, "dst", EXT_ZBKB),
+  INSN(packh, "dst", EXT_ZBKB),
+  // zbkb64_insns
+  INSN(packw, "dst", EXT_ZBKB, RV64),
+  // zbkb32_insns
+  INSN(zip, "ds", EXT_ZBKB, RV32),
+  INSN(unzip, "ds", EXT_ZBKB, RV32),
+  // rev8 (Zbb or Zbkb)
+  INSN(rev8, "ds", ZBB_OR_ZBKB, RV64),
+  {"rev8", MATCH_REV8_RV32, MASK_REV8_RV32, "ds", ZBB_OR_ZBKB, RV32},
+  // zbkx_insns
+  INSN(xperm4, "dst", EXT_ZBKX),
+  INSN(xperm8, "dst", EXT_ZBKX),
+  // svinval_insns
+  INSN(sfence_w_inval, "", EXT_SVINVAL),
+  INSN(sfence_inval_ir, "", EXT_SVINVAL),
+  INSN(sinval_vma, "st", EXT_SVINVAL),
+  INSN(hinval_vvma, "st", EXT_SVINVAL),
+  INSN(hinval_gvma, "st", EXT_SVINVAL),
+  // f_ext_insns
+  INSN(flw, "Do", 'F'),
+  INSN(fsw, "Tq", 'F'),
+  INSN(fmv_w_x, "Ds", 'F'),
+  INSN(fmv_x_w, "dS", 'F'),
+  // f_or_zfinx_insns
+  INSN(fadd_s, "DST", F_OR_ZFINX),
+  INSN(fsub_s, "DST", F_OR_ZFINX),
+  INSN(fmul_s, "DST", F_OR_ZFINX),
+  INSN(fdiv_s, "DST", F_OR_ZFINX),
+  INSN(fsqrt_s, "DS", F_OR_ZFINX),
+  INSN(fmin_s, "DST", F_OR_ZFINX),
+  INSN(fmax_s, "DST", F_OR_ZFINX),
+  INSN(fmadd_s, "DSTR", F_OR_ZFINX),
+  INSN(fmsub_s, "DSTR", F_OR_ZFINX),
+  INSN(fnmadd_s, "DSTR", F_OR_ZFINX),
+  INSN(fnmsub_s, "DSTR", F_OR_ZFINX),
+  INSN(fsgnj_s, "DST", F_OR_ZFINX),
+  INSN(fsgnjn_s, "DST", F_OR_ZFINX),
+  INSN(fsgnjx_s, "DST", F_OR_ZFINX),
+  INSN(fcvt_s_d, "DS", F_OR_ZFINX),
+  INSN(fcvt_s_w, "Ds", F_OR_ZFINX),
+  INSN(fcvt_s_wu, "Ds", F_OR_ZFINX),
+  INSN(fcvt_w_s, "dS", F_OR_ZFINX),
+  INSN(fcvt_wu_s, "dS", F_OR_ZFINX),
+  INSN(fclass_s, "dS", F_OR_ZFINX),
+  INSN(feq_s, "dST", F_OR_ZFINX),
+  INSN(flt_s, "dST", F_OR_ZFINX),
+  INSN(fle_s, "dST", F_OR_ZFINX),
+  // f_or_zfinx64_insns
+  INSN(fcvt_s_l, "Ds", F_OR_ZFINX, RV64),
+  INSN(fcvt_s_lu, "Ds", F_OR_ZFINX, RV64),
+  INSN(fcvt_l_s, "dS", F_OR_ZFINX, RV64),
+  INSN(fcvt_lu_s, "dS", F_OR_ZFINX, RV64),
+  // d_ext_insns
+  INSN(fld, "Do", 'D'),
+  INSN(fsd, "Tq", 'D'),
+  // d_ext64_insns
+  INSN(fmv_d_x, "Ds", 'D', RV64),
+  INSN(fmv_x_d, "dS", 'D', RV64),
+  // d_or_zdinx_insns
+  INSN(fadd_d, "DST", D_OR_ZDINX),
+  INSN(fsub_d, "DST", D_OR_ZDINX),
+  INSN(fmul_d, "DST", D_OR_ZDINX),
+  INSN(fdiv_d, "DST", D_OR_ZDINX),
+  INSN(fsqrt_d, "DS", D_OR_ZDINX),
+  INSN(fmin_d, "DST", D_OR_ZDINX),
+  INSN(fmax_d, "DST", D_OR_ZDINX),
+  INSN(fmadd_d, "DSTR", D_OR_ZDINX),
+  INSN(fmsub_d, "DSTR", D_OR_ZDINX),
+  INSN(fnmadd_d, "DSTR", D_OR_ZDINX),
+  INSN(fnmsub_d, "DSTR", D_OR_ZDINX),
+  INSN(fsgnj_d, "DST", D_OR_ZDINX),
+  INSN(fsgnjn_d, "DST", D_OR_ZDINX),
+  INSN(fsgnjx_d, "DST", D_OR_ZDINX),
+  INSN(fcvt_d_s, "DS", D_OR_ZDINX),
+  INSN(fcvt_d_w, "Ds", D_OR_ZDINX),
+  INSN(fcvt_d_wu, "Ds", D_OR_ZDINX),
+  INSN(fcvt_w_d, "dS", D_OR_ZDINX),
+  INSN(fcvt_wu_d, "dS", D_OR_ZDINX),
+  INSN(fclass_d, "dS", D_OR_ZDINX),
+  INSN(feq_d, "dST", D_OR_ZDINX),
+  INSN(flt_d, "dST", D_OR_ZDINX),
+  INSN(fle_d, "dST", D_OR_ZDINX),
+  // d_or_zdinx64_insns
+  INSN(fcvt_d_l, "Ds", D_OR_ZDINX, RV64),
+  INSN(fcvt_d_lu, "Ds", D_OR_ZDINX, RV64),
+  INSN(fcvt_l_d, "dS", D_OR_ZDINX, RV64),
+  INSN(fcvt_lu_d, "dS", D_OR_ZDINX, RV64),
+  // zfa_insns
+  INSN(fli_s, "DL", EXT_ZFA),
+  INSN(fminm_s, "DST", EXT_ZFA),
+  INSN(fmaxm_s, "DST", EXT_ZFA),
+  INSN(fround_s, "DS", EXT_ZFA),
+  INSN(froundnx_s, "DS", EXT_ZFA),
+  INSN(fleq_s, "dST", EXT_ZFA),
+  INSN(fltq_s, "dST", EXT_ZFA),
+  // zfa_zfh_insns
+  INSN(fli_h, "DL", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fminm_h, "DST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fmaxm_h, "DST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fround_h, "DS", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(froundnx_h, "DS", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fleq_h, "dST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fltq_h, "dST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  // zfa_d_insns
+  INSN(fli_d, "DL", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fminm_d, "DST", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fmaxm_d, "DST", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fround_d, "DS", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(froundnx_d, "DS", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fleq_d, "dST", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fltq_d, "dST", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fcvtmod_w_d, "dSm", EXT_ZFA, ANY_XLEN, 'D'),
+  // zfa_d32_insns
+  INSN(fmvp_d_x, "Dst", EXT_ZFA, RV32, 'D'),
+  INSN(fmvh_x_d, "dS", EXT_ZFA, RV32, 'D'),
+  // zfa_q_insns
+  INSN(fli_q, "DL", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fminm_q, "DST", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fmaxm_q, "DST", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fround_q, "DS", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(froundnx_q, "DS", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fleq_q, "dST", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fltq_q, "dST", EXT_ZFA, ANY_XLEN, 'Q'),
+  // zfa_q64_insns
+  INSN(fmvp_q_x, "Dst", EXT_ZFA, RV64, 'Q'),
+  INSN(fmvh_x_q, "dS", EXT_ZFA, RV64, 'Q'),
+  // zfh_insns
+  INSN(fadd_h, "DST", EXT_ZFH),
+  INSN(fsub_h, "DST", EXT_ZFH),
+  INSN(fmul_h, "DST", EXT_ZFH),
+  INSN(fdiv_h, "DST", EXT_ZFH),
+  INSN(fsqrt_h, "DS", EXT_ZFH),
+  INSN(fmin_h, "DST", EXT_ZFH),
+  INSN(fmax_h, "DST", EXT_ZFH),
+  INSN(fmadd_h, "DSTR", EXT_ZFH),
+  INSN(fmsub_h, "DSTR", EXT_ZFH),
+  INSN(fnmadd_h, "DSTR", EXT_ZFH),
+  INSN(fnmsub_h, "DSTR", EXT_ZFH),
+  INSN(fsgnj_h, "DST", EXT_ZFH),
+  INSN(fsgnjn_h, "DST", EXT_ZFH),
+  INSN(fsgnjx_h, "DST", EXT_ZFH),
+  INSN(fcvt_h_l, "Ds", EXT_ZFH, RV64),
+  INSN(fcvt_h_lu, "Ds", EXT_ZFH, RV64),
+  INSN(fcvt_h_w, "Ds", EXT_ZFH),
+  INSN(fcvt_h_wu, "Ds", EXT_ZFH),
+  INSN(fcvt_l_h, "dS", EXT_ZFH, RV64),
+  INSN(fcvt_lu_h, "dS", EXT_ZFH, RV64),
+  INSN(fcvt_w_h, "dS", EXT_ZFH),
+  INSN(fcvt_wu_h, "dS", EXT_ZFH),
+  INSN(fclass_h, "dS", EXT_ZFH),
+  INSN(feq_h, "dST", EXT_ZFH),
+  INSN(flt_h, "dST", EXT_ZFH),
+  INSN(fle_h, "dST", EXT_ZFH),
+  // zhinx_insns
+  INSN(fadd_h, "dst", EXT_ZHINX),
+  INSN(fsub_h, "dst", EXT_ZHINX),
+  INSN(fmul_h, "dst", EXT_ZHINX),
+  INSN(fdiv_h, "dst", EXT_ZHINX),
+  INSN(fsqrt_h, "ds", EXT_ZHINX),
+  INSN(fmin_h, "dst", EXT_ZHINX),
+  INSN(fmax_h, "dst", EXT_ZHINX),
+  INSN(fmadd_h, "dstr", EXT_ZHINX),
+  INSN(fmsub_h, "dstr", EXT_ZHINX),
+  INSN(fnmadd_h, "dstr", EXT_ZHINX),
+  INSN(fnmsub_h, "dstr", EXT_ZHINX),
+  INSN(fsgnj_h, "dst", EXT_ZHINX),
+  INSN(fsgnjn_h, "dst", EXT_ZHINX),
+  INSN(fsgnjx_h, "dst", EXT_ZHINX),
+  INSN(fcvt_h_l, "ds", EXT_ZHINX, RV64),
+  INSN(fcvt_h_lu, "ds", EXT_ZHINX, RV64),
+  INSN(fcvt_h_w, "ds", EXT_ZHINX),
+  INSN(fcvt_h_wu, "ds", EXT_ZHINX),
+  INSN(fcvt_l_h, "ds", EXT_ZHINX, RV64),
+  INSN(fcvt_lu_h, "ds", EXT_ZHINX, RV64),
+  INSN(fcvt_w_h, "ds", EXT_ZHINX),
+  INSN(fcvt_wu_h, "ds", EXT_ZHINX),
+  INSN(fclass_h, "ds", EXT_ZHINX),
+  INSN(feq_h, "dst", EXT_ZHINX),
+  INSN(flt_h, "dst", EXT_ZHINX),
+  INSN(fle_h, "dst", EXT_ZHINX),
+  // zfhmin_insns
+  INSN(fcvt_h_s, "DS", EXT_ZFHMIN),
+  INSN(fcvt_h_d, "DS", EXT_ZFHMIN),
+  INSN(fcvt_h_q, "DS", EXT_ZFHMIN, ANY_XLEN, 'Q'),
+  INSN(fcvt_s_h, "DS", EXT_ZFHMIN),
+  INSN(fcvt_d_h, "DS", EXT_ZFHMIN),
+  INSN(fcvt_q_h, "DS", EXT_ZFHMIN, ANY_XLEN, 'Q'),
+  // zfh_move_insns
+  INSN(flh, "Do", EXT_INTERNAL_ZFH_MOVE),
+  INSN(fsh, "Tq", EXT_INTERNAL_ZFH_MOVE),
+  INSN(fmv_h_x, "Ds", EXT_INTERNAL_ZFH_MOVE),
+  INSN(fmv_x_h, "dS", EXT_INTERNAL_ZFH_MOVE),
+  // zhinxmin_insns
+  INSN(fcvt_h_s, "ds", EXT_ZHINXMIN),
+  INSN(fcvt_h_d, "ds", EXT_ZHINXMIN),
+  INSN(fcvt_s_h, "ds", EXT_ZHINXMIN),
+  INSN(fcvt_d_h, "ds", EXT_ZHINXMIN),
+  // zibi_insns
+  INSN(beqi, "s>p", EXT_ZIBI),
+  INSN(bnei, "s>p", EXT_ZIBI),
+  // q_ext_insns
+  INSN(flq, "Do", 'Q'),
+  INSN(fsq, "Tq", 'Q'),
+  INSN(fadd_q, "DST", 'Q'),
+  INSN(fsub_q, "DST", 'Q'),
+  INSN(fmul_q, "DST", 'Q'),
+  INSN(fdiv_q, "DST", 'Q'),
+  INSN(fsqrt_q, "DS", 'Q'),
+  INSN(fmin_q, "DST", 'Q'),
+  INSN(fmax_q, "DST", 'Q'),
+  INSN(fmadd_q, "DSTR", 'Q'),
+  INSN(fmsub_q, "DSTR", 'Q'),
+  INSN(fnmadd_q, "DSTR", 'Q'),
+  INSN(fnmsub_q, "DSTR", 'Q'),
+  INSN(fsgnj_q, "DST", 'Q'),
+  INSN(fsgnjn_q, "DST", 'Q'),
+  INSN(fsgnjx_q, "DST", 'Q'),
+  INSN(fcvt_s_q, "DS", 'Q'),
+  INSN(fcvt_d_q, "DS", 'Q'),
+  INSN(fcvt_q_s, "DS", 'Q'),
+  INSN(fcvt_q_d, "DS", 'Q'),
+  INSN(fcvt_q_l, "Ds", 'Q', RV64),
+  INSN(fcvt_q_lu, "Ds", 'Q', RV64),
+  INSN(fcvt_q_w, "Ds", 'Q'),
+  INSN(fcvt_q_wu, "Ds", 'Q'),
+  INSN(fcvt_l_q, "dS", 'Q', RV64),
+  INSN(fcvt_lu_q, "dS", 'Q', RV64),
+  INSN(fcvt_w_q, "dS", 'Q'),
+  INSN(fcvt_wu_q, "dS", 'Q'),
+  INSN(fclass_q, "dS", 'Q'),
+  INSN(feq_q, "dST", 'Q'),
+  INSN(flt_q, "dST", 'Q'),
+  INSN(fle_q, "dST", 'Q'),
+  // zfbfmin_insns
+  INSN(fcvt_bf16_s, "DS", EXT_ZFBFMIN),
+  INSN(fcvt_s_bf16, "DS", EXT_ZFBFMIN),
+  // h_ext_insns
+  INSN(hlv_b, "d(", 'H'),
+  INSN(hlv_bu, "d(", 'H'),
+  INSN(hlv_h, "d(", 'H'),
+  INSN(hlv_hu, "d(", 'H'),
+  INSN(hlv_w, "d(", 'H'),
+  INSN(hlv_wu, "d(", 'H', RV64),
+  INSN(hlv_d, "d(", 'H', RV64),
+  INSN(hlvx_hu, "d(", 'H'),
+  INSN(hlvx_wu, "d(", 'H'),
+  INSN(hsv_b, "t(", 'H'),
+  INSN(hsv_h, "t(", 'H'),
+  INSN(hsv_w, "t(", 'H'),
+  INSN(hsv_d, "t(", 'H', RV64),
+  INSN(hfence_gvma, "st", 'H'),
+  INSN(hfence_vvma, "st", 'H'),
+  // zca_insns
+  {"c.ebreak", MATCH_C_ADD, MASK_C_ADD | MASK_RD | MASK_CRS2, "", EXT_ZCA},
+  {"c.ret", MATCH_C_JR | 0x80u, MASK_C_JR | MASK_RD | MASK_CNZIMM6, "", EXT_ZCA},
+  {"c.jr", MATCH_C_JR, MASK_C_JR | MASK_CNZIMM6, "e", EXT_ZCA},
+  {"c.jalr", MATCH_C_JALR, MASK_C_JALR | MASK_CNZIMM6, "e", EXT_ZCA},
+  {"c.nop", MATCH_C_ADDI, MASK_C_ADDI | MASK_RD | MASK_CNZIMM6, "", EXT_ZCA},
+  {"c.addi16sp", MATCH_C_ADDI16SP, MASK_C_ADDI16SP | MASK_RD, "Nx", EXT_ZCA},
+  INSN(c_addi4spn, "JNn", EXT_ZCA),
+  INSN(c_li, "di", EXT_ZCA),
+  INSN(c_lui, "db", EXT_ZCA),
+  INSN(c_addi, "di", EXT_ZCA),
+  INSN(c_slli, "eh", EXT_ZCA),
+  INSN(c_srli, "Hh", EXT_ZCA),
+  INSN(c_srai, "Hh", EXT_ZCA),
+  INSN(c_andi, "Hi", EXT_ZCA),
+  INSN(c_mv, "df", EXT_ZCA),
+  INSN(c_add, "df", EXT_ZCA),
+  INSN(c_sub, "HJ", EXT_ZCA),
+  INSN(c_and, "HJ", EXT_ZCA),
+  INSN(c_or, "HJ", EXT_ZCA),
+  INSN(c_xor, "HJ", EXT_ZCA),
+  INSN(c_lwsp, "d@", EXT_ZCA),
+  INSN(c_swsp, "f_", EXT_ZCA),
+  INSN(c_lw, "Jc", EXT_ZCA),
+  INSN(c_sw, "Jc", EXT_ZCA),
+  INSN(c_beqz, "Hy", EXT_ZCA),
+  INSN(c_bnez, "Hy", EXT_ZCA),
+  INSN(c_j, "w", EXT_ZCA),
+  // zca32_insns
+  INSN(c_jal, "w", EXT_ZCA, IS_RV32),
+  // zca_not32_insns
+  INSN(c_addiw, "di", EXT_ZCA, IS_RV64),
+  // zca64_insns
+  INSN(c_addw, "HJ", EXT_ZCA, RV64),
+  INSN(c_subw, "HJ", EXT_ZCA, RV64),
+  // zca_ld_insns
+  INSN(c_ld, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  INSN(c_ldsp, "dM", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  INSN(c_sd, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  INSN(c_sdsp, "fg", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  // zcd_insns
+  INSN(c_fld, "#v", EXT_ZCD),
+  INSN(c_fldsp, "DM", EXT_ZCD),
+  INSN(c_fsd, "#v", EXT_ZCD),
+  INSN(c_fsdsp, "Fg", EXT_ZCD),
+  // zcf_insns
+  INSN(c_flw, "#c", EXT_ZCF),
+  INSN(c_flwsp, "D@", EXT_ZCF),
+  INSN(c_fsw, "#c", EXT_ZCF),
+  INSN(c_fswsp, "F_", EXT_ZCF),
+  // zcb_insns
+  INSN(c_zext_b, "H", EXT_ZCB),
+  INSN(c_sext_b, "H", EXT_ZCB),
+  INSN(c_zext_h, "H", EXT_ZCB),
+  INSN(c_sext_h, "H", EXT_ZCB),
+  INSN(c_not, "H", EXT_ZCB),
+  INSN(c_mul, "HJ", EXT_ZCB),
+  INSN(c_lbu, "J*", EXT_ZCB),
+  INSN(c_lhu, "J/", EXT_ZCB),
+  INSN(c_lh, "J/", EXT_ZCB),
+  INSN(c_sb, "J*", EXT_ZCB),
+  INSN(c_sh, "J/", EXT_ZCB),
+  // zcb64_insns
+  INSN(c_zext_w, "H", EXT_ZCB, RV64),
+  // zcmp32_insns
+  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32),
+  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32),
+  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32),
+  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32),
+  // zcmp64_insns
+  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64),
+  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64),
+  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64),
+  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64),
+  // zcmp_common_insns
+  INSN(cm_mva01s, "VO", EXT_ZCMP),
+  INSN(cm_mvsa01, "VO", EXT_ZCMP),
+  // zcmt_insns
+  {"cm.jt", MATCH_CM_JALT, MASK_CM_JALT | 0x380u, "1", EXT_ZCMT},
+  INSN(cm_jalt, "1", EXT_ZCMT),
+  // zmmul_insns
+  INSN(mul, "dst", EXT_ZMMUL),
+  INSN(mulh, "dst", EXT_ZMMUL),
+  INSN(mulhu, "dst", EXT_ZMMUL),
+  INSN(mulhsu, "dst", EXT_ZMMUL),
+  // zmmul64_insns
+  INSN(mulw, "dst", EXT_ZMMUL, RV64),
+  // zicbom_insns
+  INSN(cbo_clean, "(", EXT_ZICBOM),
+  INSN(cbo_flush, "(", EXT_ZICBOM),
+  INSN(cbo_inval, "(", EXT_ZICBOM),
+  // zicboz_insns
+  INSN(cbo_zero, "(", EXT_ZICBOZ),
+  // zicond_insns
+  INSN(czero_eqz, "dst", EXT_ZICOND),
+  INSN(czero_nez, "dst", EXT_ZICOND),
+  // zknd_zknde_insns
+  // aes64ks1i is explicit (has rcon immediate)
+  INSN(aes64ks2, "dst", ZKND_OR_ZKNE, RV64),
+  // zknd64_insns
+  INSN(aes64ds, "dst", EXT_ZKND, RV64),
+  INSN(aes64dsm, "dst", EXT_ZKND, RV64),
+  INSN(aes64im, "ds", EXT_ZKND, RV64),
+  // zkne64_insns
+  INSN(aes64es, "dst", EXT_ZKNE, RV64),
+  INSN(aes64esm, "dst", EXT_ZKNE, RV64),
+  // zknh_insns
+  INSN(sha256sig0, "ds", EXT_ZKNH),
+  INSN(sha256sig1, "ds", EXT_ZKNH),
+  INSN(sha256sum0, "ds", EXT_ZKNH),
+  INSN(sha256sum1, "ds", EXT_ZKNH),
+  // zknh64_insns
+  INSN(sha512sig0, "ds", EXT_ZKNH, RV64),
+  INSN(sha512sig1, "ds", EXT_ZKNH, RV64),
+  INSN(sha512sum0, "ds", EXT_ZKNH, RV64),
+  INSN(sha512sum1, "ds", EXT_ZKNH, RV64),
+  // zknh32_insns
+  INSN(sha512sig0h, "dst", EXT_ZKNH, RV32),
+  INSN(sha512sig0l, "dst", EXT_ZKNH, RV32),
+  INSN(sha512sig1h, "dst", EXT_ZKNH, RV32),
+  INSN(sha512sig1l, "dst", EXT_ZKNH, RV32),
+  INSN(sha512sum0r, "dst", EXT_ZKNH, RV32),
+  INSN(sha512sum1r, "dst", EXT_ZKNH, RV32),
+  // zksed_insns
+  INSN(sm4ed, "dst-", EXT_ZKSED),
+  INSN(sm4ks, "dst-", EXT_ZKSED),
+  // zksh_insns
+  INSN(sm3p0, "ds", EXT_ZKSH),
+  INSN(sm3p1, "ds", EXT_ZKSH),
+  // zalasr_insns: <name>.aqrl (both aq and rl set) before the plain form
+  {"lb.aqrl", MATCH_LB_AQ | MASK_AQRL, MASK_LB_AQ | MASK_AQRL, "d(", EXT_ZALASR},
+  INSN(lb_aq, "d(", EXT_ZALASR),
+  {"lh.aqrl", MATCH_LH_AQ | MASK_AQRL, MASK_LH_AQ | MASK_AQRL, "d(", EXT_ZALASR},
+  INSN(lh_aq, "d(", EXT_ZALASR),
+  {"lw.aqrl", MATCH_LW_AQ | MASK_AQRL, MASK_LW_AQ | MASK_AQRL, "d(", EXT_ZALASR},
+  INSN(lw_aq, "d(", EXT_ZALASR),
+  {"sb.aqrl", MATCH_SB_RL | MASK_AQRL, MASK_SB_RL | MASK_AQRL, "t(", EXT_ZALASR},
+  INSN(sb_rl, "t(", EXT_ZALASR),
+  {"sh.aqrl", MATCH_SH_RL | MASK_AQRL, MASK_SH_RL | MASK_AQRL, "t(", EXT_ZALASR},
+  INSN(sh_rl, "t(", EXT_ZALASR),
+  {"sw.aqrl", MATCH_SW_RL | MASK_AQRL, MASK_SW_RL | MASK_AQRL, "t(", EXT_ZALASR},
+  INSN(sw_rl, "t(", EXT_ZALASR),
+  {"ld.aqrl", MATCH_LD_AQ | MASK_AQRL, MASK_LD_AQ | MASK_AQRL, "d(", EXT_ZALASR, RV64},
+  INSN(ld_aq, "d(", EXT_ZALASR, RV64),
+  {"sd.aqrl", MATCH_SD_RL | MASK_AQRL, MASK_SD_RL | MASK_AQRL, "t(", EXT_ZALASR, RV64},
+  INSN(sd_rl, "t(", EXT_ZALASR, RV64),
+  // zicfiss_insns
+  {"sspush", MATCH_SSPUSH_X1, MASK_SSPUSH_X1, "t", ZICFISS_ON},
+  {"sspush", MATCH_SSPUSH_X5, MASK_SSPUSH_X5, "t", ZICFISS_ON},
+  {"sspopchk", MATCH_SSPOPCHK_X1, MASK_SSPOPCHK_X1, "s", ZICFISS_ON},
+  {"sspopchk", MATCH_SSPOPCHK_X5, MASK_SSPOPCHK_X5, "s", ZICFISS_ON},
+  // ssrdp with rd=x0 is reserved and stays mop.r.28
+  {"mop.r.28", MATCH_SSRDP, 0xffffffff, "ds", EXT_ZIMOP},
+  INSN(ssrdp, "d", ZICFISS_ON),
+  // zicfiss_zca_insns
+  {"c.sspush", MATCH_C_SSPUSH_X1, MASK_C_SSPUSH_X1, "X", ZICFISS_ON, ANY_XLEN, EXT_ZCA},
+  {"c.sspopchk", MATCH_C_SSPOPCHK_X5, MASK_C_SSPOPCHK_X5, "Y", ZICFISS_ON, ANY_XLEN, EXT_ZCA},
+  // P-extension
+  INSN(aadd, "dst", 'P', RV32),
+  INSN(aaddu, "dst", 'P', RV32),
+  INSN(asub, "dst", 'P', RV32),
+  INSN(asubu, "dst", 'P', RV32),
+  INSN(mseq, "dst", 'P', RV32),
+  INSN(mslt, "dst", 'P', RV32),
+  INSN(msltu, "dst", 'P', RV32),
+  INSN(addd, "PQU", 'P'),
+  INSN(subd, "PQU", 'P'),
+  INSN(merge, "dst", 'P'),
+  INSN(mvm, "dst", 'P'),
+  INSN(mvmn, "dst", 'P'),
+  INSN(nclip, "dQt", 'P'),
+  INSN(nclipr, "dQt", 'P'),
+  INSN(nclipu, "dQt", 'P'),
+  INSN(nclipru, "dQt", 'P'),
+  INSN(nsra, "dQt", 'P'),
+  INSN(nsrar, "dQt", 'P'),
+  INSN(nsrl, "dQt", 'P'),
+  INSN(sadd, "dst", 'P', RV32),
+  INSN(saddu, "dst", 'P', RV32),
+  INSN(ssub, "dst", 'P', RV32),
+  INSN(ssubu, "dst", 'P', RV32),
+  INSN(ssh1sadd, "dst", 'P', RV32),
+  INSN(ssha, "dst", 'P', RV32),
+  INSN(sshar, "dst", 'P', RV32),
+  INSN(sshl, "dst", 'P', RV32),
+  INSN(sshlr, "dst", 'P', RV32),
+  INSN(sha, "PQU", 'P'),
+  INSN(shar, "PQU", 'P'),
+  INSN(slx, "dst", 'P'),
+  INSN(srx, "dst", 'P'),
+  INSN(wadd, "Pst", 'P'),
+  INSN(wadda, "Pst", 'P'),
+  INSN(waddu, "Pst", 'P'),
+  INSN(waddau, "Pst", 'P'),
+  INSN(wsub, "Pst", 'P'),
+  INSN(wsuba, "Pst", 'P'),
+  INSN(wsubu, "Pst", 'P'),
+  INSN(wsubau, "Pst", 'P'),
+  INSN(wsll, "Pst", 'P'),
+  INSN(wsla, "Pst", 'P'),
+  INSN(wmul, "Pst", 'P'),
+  INSN(wmulu, "Pst", 'P'),
+  INSN(wmulsu, "Pst", 'P'),
+  INSN(wmacc, "Pst", 'P'),
+  INSN(wmaccu, "Pst", 'P'),
+  INSN(wmaccsu, "Pst", 'P'),
+  INSN(macc_h00, "dst", 'P', RV32),
+  INSN(macc_h01, "dst", 'P', RV32),
+  INSN(macc_h11, "dst", 'P', RV32),
+  INSN(maccu_h00, "dst", 'P', RV32),
+  INSN(maccu_h01, "dst", 'P', RV32),
+  INSN(maccu_h11, "dst", 'P', RV32),
+  INSN(maccsu_h00, "dst", 'P', RV32),
+  INSN(maccsu_h11, "dst", 'P', RV32),
+  INSN(mul_h00, "dst", 'P', RV32),
+  INSN(mul_h01, "dst", 'P', RV32),
+  INSN(mul_h11, "dst", 'P', RV32),
+  INSN(mulu_h00, "dst", 'P', RV32),
+  INSN(mulu_h01, "dst", 'P', RV32),
+  INSN(mulu_h11, "dst", 'P', RV32),
+  INSN(mulsu_h00, "dst", 'P', RV32),
+  INSN(mulsu_h11, "dst", 'P', RV32),
+  INSN(mulh_h0, "dst", 'P', RV32),
+  INSN(mulh_h1, "dst", 'P', RV32),
+  INSN(mulhsu_h0, "dst", 'P', RV32),
+  INSN(mulhsu_h1, "dst", 'P', RV32),
+  INSN(mulhr, "dst", 'P', RV32),
+  INSN(mulhru, "dst", 'P', RV32),
+  INSN(mulhrsu, "dst", 'P', RV32),
+  INSN(mulq, "dst", 'P', RV32),
+  INSN(mulqr, "dst", 'P', RV32),
+  INSN(mhacc, "dst", 'P', RV32),
+  INSN(mhaccu, "dst", 'P', RV32),
+  INSN(mhaccsu, "dst", 'P', RV32),
+  INSN(mhacc_h0, "dst", 'P', RV32),
+  INSN(mhacc_h1, "dst", 'P', RV32),
+  INSN(mhaccsu_h0, "dst", 'P', RV32),
+  INSN(mhaccsu_h1, "dst", 'P', RV32),
+  INSN(mhracc, "dst", 'P', RV32),
+  INSN(mhraccu, "dst", 'P', RV32),
+  INSN(mhraccsu, "dst", 'P', RV32),
+  INSN(mqacc_h00, "dst", 'P', RV32),
+  INSN(mqacc_h01, "dst", 'P', RV32),
+  INSN(mqacc_h11, "dst", 'P', RV32),
+  INSN(mqracc_h00, "dst", 'P', RV32),
+  INSN(mqracc_h01, "dst", 'P', RV32),
+  INSN(mqracc_h11, "dst", 'P', RV32),
+  INSN(abs, "ds", 'P'),
+  INSN(cls, "ds", 'P'),
+  INSN(rev, "ds", 'P', RV64),
+  INSN(rev16, "ds", 'P', RV64),
+  {"rev", MATCH_REV_RV32, MASK_REV_RV32, "ds", 'P', STRICT_RV32},
+  INSN(nclipi, "ds'", 'P'),
+  INSN(nclipiu, "ds'", 'P'),
+  INSN(nclipri, "ds'", 'P'),
+  INSN(nclipriu, "ds'", 'P'),
+  INSN(nsrai, "ds'", 'P'),
+  INSN(nsrari, "ds'", 'P'),
+  INSN(nsrli, "ds'", 'P'),
+  INSN(sslai, "dsZ", 'P', RV32),
+  INSN(wslli, "dsZ", 'P'),
+  INSN(wslai, "dsZ", 'P'),
+  INSN(sati, "dsZ", 'P', RV64),
+  INSN(usati, "dsZ", 'P', RV64),
+  INSN(srari, "dsZ", 'P', RV64),
+  {"sati", MATCH_SATI_RV32, MASK_SATI_RV32, "dsZ", 'P', STRICT_RV32},
+  {"usati", MATCH_USATI_RV32, MASK_USATI_RV32, "dsZ", 'P', STRICT_RV32},
+  {"srari", MATCH_SRARI_RV32, MASK_SRARI_RV32, "dsZ", 'P', STRICT_RV32},
+  INSN(paadd_b, "dst", 'P'),
+  INSN(paadd_h, "dst", 'P'),
+  INSN(paadd_db, "PQU", 'P'),
+  INSN(paadd_dh, "PQU", 'P'),
+  INSN(paadd_dw, "PQU", 'P'),
+  INSN(paaddu_b, "dst", 'P'),
+  INSN(paaddu_h, "dst", 'P'),
+  INSN(paaddu_db, "PQU", 'P'),
+  INSN(paaddu_dh, "PQU", 'P'),
+  INSN(paaddu_dw, "PQU", 'P'),
+  INSN(paas_hx, "dst", 'P'),
+  INSN(paas_dhx, "PQU", 'P'),
+  INSN(pabd_b, "dst", 'P'),
+  INSN(pabd_h, "dst", 'P'),
+  INSN(pabd_db, "PQU", 'P'),
+  INSN(pabd_dh, "PQU", 'P'),
+  INSN(pabdu_b, "dst", 'P'),
+  INSN(pabdu_h, "dst", 'P'),
+  INSN(pabdu_db, "PQU", 'P'),
+  INSN(pabdu_dh, "PQU", 'P'),
+  INSN(pabdsumu_b, "dst", 'P'),
+  INSN(pabdsumau_b, "dst", 'P'),
+  INSN(padd_b, "dst", 'P'),
+  INSN(padd_h, "dst", 'P'),
+  INSN(padd_bs, "dst", 'P'),
+  INSN(padd_hs, "dst", 'P'),
+  INSN(padd_db, "PQU", 'P'),
+  INSN(padd_dh, "PQU", 'P'),
+  INSN(padd_dw, "PQU", 'P'),
+  INSN(padd_dbs, "PQt", 'P'),
+  INSN(padd_dhs, "PQt", 'P'),
+  INSN(padd_dws, "PQt", 'P'),
+  INSN(pasub_b, "dst", 'P'),
+  INSN(pasub_h, "dst", 'P'),
+  INSN(pasub_db, "PQU", 'P'),
+  INSN(pasub_dh, "PQU", 'P'),
+  INSN(pasub_dw, "PQU", 'P'),
+  INSN(pasubu_b, "dst", 'P'),
+  INSN(pasubu_h, "dst", 'P'),
+  INSN(pasubu_db, "PQU", 'P'),
+  INSN(pasubu_dh, "PQU", 'P'),
+  INSN(pasubu_dw, "PQU", 'P'),
+  INSN(pasa_hx, "dst", 'P'),
+  INSN(pasa_dhx, "PQU", 'P'),
+  INSN(pas_hx, "dst", 'P'),
+  INSN(pas_dhx, "PQU", 'P'),
+  INSN(psadd_b, "dst", 'P'),
+  INSN(psadd_h, "dst", 'P'),
+  INSN(psadd_db, "PQU", 'P'),
+  INSN(psadd_dh, "PQU", 'P'),
+  INSN(psadd_dw, "PQU", 'P'),
+  INSN(psaddu_b, "dst", 'P'),
+  INSN(psaddu_h, "dst", 'P'),
+  INSN(psaddu_db, "PQU", 'P'),
+  INSN(psaddu_dh, "PQU", 'P'),
+  INSN(psaddu_dw, "PQU", 'P'),
+  INSN(psub_b, "dst", 'P'),
+  INSN(psub_h, "dst", 'P'),
+  INSN(psub_db, "PQU", 'P'),
+  INSN(psub_dh, "PQU", 'P'),
+  INSN(psub_dw, "PQU", 'P'),
+  INSN(pssub_b, "dst", 'P'),
+  INSN(pssub_h, "dst", 'P'),
+  INSN(pssub_db, "PQU", 'P'),
+  INSN(pssub_dh, "PQU", 'P'),
+  INSN(pssub_dw, "PQU", 'P'),
+  INSN(pssubu_b, "dst", 'P'),
+  INSN(pssubu_h, "dst", 'P'),
+  INSN(pssubu_db, "PQU", 'P'),
+  INSN(pssubu_dh, "PQU", 'P'),
+  INSN(pssubu_dw, "PQU", 'P'),
+  INSN(psa_hx, "dst", 'P'),
+  INSN(psa_dhx, "PQU", 'P'),
+  INSN(psas_hx, "dst", 'P'),
+  INSN(psas_dhx, "PQU", 'P'),
+  INSN(pssa_hx, "dst", 'P'),
+  INSN(pssa_dhx, "PQU", 'P'),
+  INSN(pmax_b, "dst", 'P'),
+  INSN(pmax_h, "dst", 'P'),
+  INSN(pmax_db, "PQU", 'P'),
+  INSN(pmax_dh, "PQU", 'P'),
+  INSN(pmax_dw, "PQU", 'P'),
+  INSN(pmaxu_b, "dst", 'P'),
+  INSN(pmaxu_h, "dst", 'P'),
+  INSN(pmaxu_db, "PQU", 'P'),
+  INSN(pmaxu_dh, "PQU", 'P'),
+  INSN(pmaxu_dw, "PQU", 'P'),
+  INSN(pmin_b, "dst", 'P'),
+  INSN(pmin_h, "dst", 'P'),
+  INSN(pmin_db, "PQU", 'P'),
+  INSN(pmin_dh, "PQU", 'P'),
+  INSN(pmin_dw, "PQU", 'P'),
+  INSN(pminu_b, "dst", 'P'),
+  INSN(pminu_h, "dst", 'P'),
+  INSN(pminu_db, "PQU", 'P'),
+  INSN(pminu_dh, "PQU", 'P'),
+  INSN(pminu_dw, "PQU", 'P'),
+  INSN(pmseq_b, "dst", 'P'),
+  INSN(pmseq_h, "dst", 'P'),
+  INSN(pmseq_db, "PQU", 'P'),
+  INSN(pmseq_dh, "PQU", 'P'),
+  INSN(pmseq_dw, "PQU", 'P'),
+  INSN(pmslt_b, "dst", 'P'),
+  INSN(pmslt_h, "dst", 'P'),
+  INSN(pmslt_db, "PQU", 'P'),
+  INSN(pmslt_dh, "PQU", 'P'),
+  INSN(pmslt_dw, "PQU", 'P'),
+  INSN(pmsltu_b, "dst", 'P'),
+  INSN(pmsltu_h, "dst", 'P'),
+  INSN(pmsltu_db, "PQU", 'P'),
+  INSN(pmsltu_dh, "PQU", 'P'),
+  INSN(pmsltu_dw, "PQU", 'P'),
+  INSN(psll_bs, "dst", 'P'),
+  INSN(psll_hs, "dst", 'P'),
+  INSN(psll_dbs, "PQt", 'P'),
+  INSN(psll_dhs, "PQt", 'P'),
+  INSN(psll_dws, "PQt", 'P'),
+  INSN(psra_bs, "dst", 'P'),
+  INSN(psra_hs, "dst", 'P'),
+  INSN(psra_dbs, "PQt", 'P'),
+  INSN(psra_dhs, "PQt", 'P'),
+  INSN(psra_dws, "PQt", 'P'),
+  INSN(psrl_bs, "dst", 'P'),
+  INSN(psrl_hs, "dst", 'P'),
+  INSN(psrl_dbs, "PQt", 'P'),
+  INSN(psrl_dhs, "PQt", 'P'),
+  INSN(psrl_dws, "PQt", 'P'),
+  INSN(pssha_hs, "dst", 'P'),
+  INSN(pssha_dhs, "PQt", 'P'),
+  INSN(pssha_dws, "PQt", 'P'),
+  INSN(psshar_hs, "dst", 'P'),
+  INSN(psshar_dhs, "PQt", 'P'),
+  INSN(psshar_dws, "PQt", 'P'),
+  INSN(psshl_hs, "dst", 'P'),
+  INSN(psshl_dhs, "PQt", 'P'),
+  INSN(psshl_dws, "PQt", 'P'),
+  INSN(psshlr_hs, "dst", 'P'),
+  INSN(psshlr_dhs, "PQt", 'P'),
+  INSN(psshlr_dws, "PQt", 'P'),
+  INSN(psh1add_h, "dst", 'P'),
+  INSN(psh1add_dh, "PQU", 'P'),
+  INSN(psh1add_dw, "PQU", 'P'),
+  INSN(pssh1sadd_h, "dst", 'P'),
+  INSN(pssh1sadd_dh, "PQU", 'P'),
+  INSN(pssh1sadd_dw, "PQU", 'P'),
+  INSN(pnclip_bs, "dQt", 'P'),
+  INSN(pnclip_hs, "dQt", 'P'),
+  INSN(pnclipr_bs, "dQt", 'P'),
+  INSN(pnclipr_hs, "dQt", 'P'),
+  INSN(pnclipu_bs, "dQt", 'P'),
+  INSN(pnclipu_hs, "dQt", 'P'),
+  INSN(pnclipru_bs, "dQt", 'P'),
+  INSN(pnclipru_hs, "dQt", 'P'),
+  INSN(pnsra_bs, "dQt", 'P'),
+  INSN(pnsra_hs, "dQt", 'P'),
+  INSN(pnsrar_bs, "dQt", 'P'),
+  INSN(pnsrar_hs, "dQt", 'P'),
+  INSN(pnsrl_bs, "dQt", 'P'),
+  INSN(pnsrl_hs, "dQt", 'P'),
+  INSN(pwsll_bs, "Pst", 'P'),
+  INSN(pwsll_hs, "Pst", 'P'),
+  INSN(pwsla_bs, "Pst", 'P'),
+  INSN(pwsla_hs, "Pst", 'P'),
+  INSN(ppaire_b, "dst", 'P'),
+  INSN(ppaire_h, "dst", 'P'),
+  INSN(ppaire_db, "PQU", 'P'),
+  INSN(ppaire_dh, "PQU", 'P'),
+  INSN(ppaireo_b, "dst", 'P'),
+  INSN(ppaireo_h, "dst", 'P'),
+  INSN(ppaireo_db, "PQU", 'P'),
+  INSN(ppaireo_dh, "PQU", 'P'),
+  INSN(ppairo_b, "dst", 'P'),
+  INSN(ppairo_h, "dst", 'P'),
+  INSN(ppairo_db, "PQU", 'P'),
+  INSN(ppairo_dh, "PQU", 'P'),
+  INSN(ppairoe_b, "dst", 'P'),
+  INSN(ppairoe_h, "dst", 'P'),
+  INSN(ppairoe_db, "PQU", 'P'),
+  INSN(ppairoe_dh, "PQU", 'P'),
+  INSN(predsum_bs, "dst", 'P'),
+  INSN(predsum_hs, "dst", 'P'),
+  INSN(predsum_dbs, "dQt", 'P'),
+  INSN(predsum_dhs, "dQt", 'P'),
+  INSN(predsumu_bs, "dst", 'P'),
+  INSN(predsumu_hs, "dst", 'P'),
+  INSN(predsumu_dbs, "dQt", 'P'),
+  INSN(predsumu_dhs, "dQt", 'P'),
+  INSN(psabs_b, "ds", 'P'),
+  INSN(psabs_h, "ds", 'P'),
+  INSN(psabs_db, "PQ", 'P'),
+  INSN(psabs_dh, "PQ", 'P'),
+  INSN(psext_h_b, "ds", 'P'),
+  INSN(psext_dh_b, "PQ", 'P'),
+  INSN(psext_dw_b, "PQ", 'P'),
+  INSN(psext_dw_h, "PQ", 'P'),
+  INSN(pslli_b, "ds:", 'P'),
+  INSN(pslli_h, "ds;", 'P'),
+  INSN(pslli_db, "PQ:", 'P'),
+  INSN(pslli_dh, "PQ;", 'P'),
+  INSN(pslli_dw, "PQ<", 'P'),
+  INSN(psrai_b, "ds:", 'P'),
+  INSN(psrai_h, "ds;", 'P'),
+  INSN(psrai_db, "PQ:", 'P'),
+  INSN(psrai_dh, "PQ;", 'P'),
+  INSN(psrai_dw, "PQ<", 'P'),
+  INSN(psrli_b, "ds:", 'P'),
+  INSN(psrli_h, "ds;", 'P'),
+  INSN(psrli_db, "PQ:", 'P'),
+  INSN(psrli_dh, "PQ;", 'P'),
+  INSN(psrli_dw, "PQ<", 'P'),
+  INSN(psrari_h, "ds;", 'P'),
+  INSN(psrari_dh, "PQ;", 'P'),
+  INSN(psrari_dw, "PQ<", 'P'),
+  INSN(psati_h, "ds;", 'P'),
+  INSN(psati_dh, "PQ;", 'P'),
+  INSN(psati_dw, "PQ<", 'P'),
+  INSN(pusati_h, "ds;", 'P'),
+  INSN(pusati_dh, "PQ;", 'P'),
+  INSN(pusati_dw, "PQ<", 'P'),
+  INSN(psslai_h, "ds;", 'P'),
+  INSN(psslai_dh, "PQ;", 'P'),
+  INSN(psslai_dw, "PQ<", 'P'),
+  INSN(pnclipi_b, "dQ;", 'P'),
+  INSN(pnclipi_h, "dQ<", 'P'),
+  INSN(pnclipiu_b, "dQ;", 'P'),
+  INSN(pnclipiu_h, "dQ<", 'P'),
+  INSN(pnclipri_b, "dQ;", 'P'),
+  INSN(pnclipri_h, "dQ<", 'P'),
+  INSN(pnclipriu_b, "dQ;", 'P'),
+  INSN(pnclipriu_h, "dQ<", 'P'),
+  INSN(pnsrai_b, "dQ;", 'P'),
+  INSN(pnsrai_h, "dQ<", 'P'),
+  INSN(pnsrari_b, "dQ;", 'P'),
+  INSN(pnsrari_h, "dQ<", 'P'),
+  INSN(pnsrli_b, "dQ;", 'P'),
+  INSN(pnsrli_h, "dQ<", 'P'),
+  INSN(pwslli_b, "Ps;", 'P'),
+  INSN(pwslli_h, "Ps<", 'P'),
+  INSN(pwslai_b, "Ps;", 'P'),
+  INSN(pwslai_h, "Ps<", 'P'),
+  INSN(pli_b, "d7", 'P'),
+  INSN(pli_h, "d$", 'P'),
+  INSN(pli_db, "P7", 'P'),
+  INSN(pli_dh, "P$", 'P'),
+  INSN(plui_h, "d%", 'P'),
+  INSN(plui_dh, "P%", 'P'),
+  INSN(pmul_h_b00, "dst", 'P'),
+  INSN(pmul_h_b01, "dst", 'P'),
+  INSN(pmul_h_b11, "dst", 'P'),
+  INSN(pmulu_h_b00, "dst", 'P'),
+  INSN(pmulu_h_b01, "dst", 'P'),
+  INSN(pmulu_h_b11, "dst", 'P'),
+  INSN(pmulsu_h_b00, "dst", 'P'),
+  INSN(pmulsu_h_b11, "dst", 'P'),
+  INSN(pmulh_h, "dst", 'P'),
+  INSN(pmulhu_h, "dst", 'P'),
+  INSN(pmulhsu_h, "dst", 'P'),
+  INSN(pmulh_h_b0, "dst", 'P'),
+  INSN(pmulh_h_b1, "dst", 'P'),
+  INSN(pmulhsu_h_b0, "dst", 'P'),
+  INSN(pmulhsu_h_b1, "dst", 'P'),
+  INSN(pmulhr_h, "dst", 'P'),
+  INSN(pmulhru_h, "dst", 'P'),
+  INSN(pmulhrsu_h, "dst", 'P'),
+  INSN(pmulq_h, "dst", 'P'),
+  INSN(pmulqr_h, "dst", 'P'),
+  INSN(pmhacc_h, "dst", 'P'),
+  INSN(pmhaccu_h, "dst", 'P'),
+  INSN(pmhaccsu_h, "dst", 'P'),
+  INSN(pmhacc_h_b0, "dst", 'P'),
+  INSN(pmhacc_h_b1, "dst", 'P'),
+  INSN(pmhaccsu_h_b0, "dst", 'P'),
+  INSN(pmhaccsu_h_b1, "dst", 'P'),
+  INSN(pmhracc_h, "dst", 'P'),
+  INSN(pmhraccu_h, "dst", 'P'),
+  INSN(pmhraccsu_h, "dst", 'P'),
+  INSN(pmq2add_h, "dst", 'P'),
+  INSN(pmq2adda_h, "dst", 'P'),
+  INSN(pmqr2add_h, "dst", 'P'),
+  INSN(pmqr2adda_h, "dst", 'P'),
+  INSN(pwadd_b, "Pst", 'P'),
+  INSN(pwadd_h, "Pst", 'P'),
+  INSN(pwaddu_b, "Pst", 'P'),
+  INSN(pwaddu_h, "Pst", 'P'),
+  INSN(pwadda_b, "Pst", 'P'),
+  INSN(pwadda_h, "Pst", 'P'),
+  INSN(pwaddau_b, "Pst", 'P'),
+  INSN(pwaddau_h, "Pst", 'P'),
+  INSN(pwsub_b, "Pst", 'P'),
+  INSN(pwsub_h, "Pst", 'P'),
+  INSN(pwsubu_b, "Pst", 'P'),
+  INSN(pwsubu_h, "Pst", 'P'),
+  INSN(pwsuba_b, "Pst", 'P'),
+  INSN(pwsuba_h, "Pst", 'P'),
+  INSN(pwsubau_b, "Pst", 'P'),
+  INSN(pwsubau_h, "Pst", 'P'),
+  INSN(pwmul_b, "Pst", 'P'),
+  INSN(pwmul_h, "Pst", 'P'),
+  INSN(pwmulu_b, "Pst", 'P'),
+  INSN(pwmulu_h, "Pst", 'P'),
+  INSN(pwmulsu_b, "Pst", 'P'),
+  INSN(pwmulsu_h, "Pst", 'P'),
+  INSN(pwmacc_h, "Pst", 'P'),
+  INSN(pwmaccu_h, "Pst", 'P'),
+  INSN(pwmaccsu_h, "Pst", 'P'),
+  INSN(pm2add_h, "dst", 'P'),
+  INSN(pm2add_hx, "dst", 'P'),
+  INSN(pm2addu_h, "dst", 'P'),
+  INSN(pm2addsu_h, "dst", 'P'),
+  INSN(pm2adda_h, "dst", 'P'),
+  INSN(pm2adda_hx, "dst", 'P'),
+  INSN(pm2addau_h, "dst", 'P'),
+  INSN(pm2addasu_h, "dst", 'P'),
+  INSN(pm2sub_h, "dst", 'P'),
+  INSN(pm2sub_hx, "dst", 'P'),
+  INSN(pm2suba_h, "dst", 'P'),
+  INSN(pm2suba_hx, "dst", 'P'),
+  INSN(pm2sadd_h, "dst", 'P'),
+  INSN(pm2sadd_hx, "dst", 'P'),
+  INSN(pm2wadd_h, "Pst", 'P'),
+  INSN(pm2wadd_hx, "Pst", 'P'),
+  INSN(pm2waddu_h, "Pst", 'P'),
+  INSN(pm2waddsu_h, "Pst", 'P'),
+  INSN(pm2wadda_h, "Pst", 'P'),
+  INSN(pm2wadda_hx, "Pst", 'P'),
+  INSN(pm2waddau_h, "Pst", 'P'),
+  INSN(pm2waddasu_h, "Pst", 'P'),
+  INSN(pm2wsub_h, "Pst", 'P'),
+  INSN(pm2wsub_hx, "Pst", 'P'),
+  INSN(pm2wsuba_h, "Pst", 'P'),
+  INSN(pm2wsuba_hx, "Pst", 'P'),
+  INSN(pm4add_b, "dst", 'P'),
+  INSN(pm4addu_b, "dst", 'P'),
+  INSN(pm4addsu_b, "dst", 'P'),
+  INSN(pm4adda_b, "dst", 'P'),
+  INSN(pm4addau_b, "dst", 'P'),
+  INSN(pm4addasu_b, "dst", 'P'),
+  INSN(zip8p, "ds", 'P'),
+  INSN(zip8hp, "ds", 'P'),
+  INSN(unzip8p, "ds", 'P'),
+  INSN(unzip8hp, "ds", 'P'),
+  INSN(unzip16p, "ds", 'P'),
+  INSN(unzip16hp, "ds", 'P'),
+  INSN(wzip8p, "Ps", 'P'),
+  INSN(wzip16p, "Ps", 'P'),
+  INSN(mqwacc, "Pst", 'P'),
+  INSN(mqrwacc, "Pst", 'P'),
+  INSN(pmqwacc_h, "Pst", 'P'),
+  INSN(pmqrwacc_h, "Pst", 'P'),
+  INSN(absw, "ds", 'P', RV64),
+  INSN(clsw, "ds", 'P', RV64),
+  INSN(macc_w00, "dst", 'P', RV64),
+  INSN(macc_w01, "dst", 'P', RV64),
+  INSN(macc_w11, "dst", 'P', RV64),
+  INSN(maccu_w00, "dst", 'P', RV64),
+  INSN(maccu_w01, "dst", 'P', RV64),
+  INSN(maccu_w11, "dst", 'P', RV64),
+  INSN(maccsu_w00, "dst", 'P', RV64),
+  INSN(maccsu_w11, "dst", 'P', RV64),
+  INSN(mul_w00, "dst", 'P', RV64),
+  INSN(mul_w01, "dst", 'P', RV64),
+  INSN(mul_w11, "dst", 'P', RV64),
+  INSN(mulu_w00, "dst", 'P', RV64),
+  INSN(mulu_w01, "dst", 'P', RV64),
+  INSN(mulu_w11, "dst", 'P', RV64),
+  INSN(mulsu_w00, "dst", 'P', RV64),
+  INSN(mulsu_w11, "dst", 'P', RV64),
+  INSN(mqacc_w00, "dst", 'P', RV64),
+  INSN(mqacc_w01, "dst", 'P', RV64),
+  INSN(mqacc_w11, "dst", 'P', RV64),
+  INSN(mqracc_w00, "dst", 'P', RV64),
+  INSN(mqracc_w01, "dst", 'P', RV64),
+  INSN(mqracc_w11, "dst", 'P', RV64),
+  INSN(paadd_w, "dst", 'P', RV64),
+  INSN(paaddu_w, "dst", 'P', RV64),
+  INSN(paas_wx, "dst", 'P', RV64),
+  INSN(padd_w, "dst", 'P', RV64),
+  INSN(padd_ws, "dst", 'P', RV64),
+  INSN(pasa_wx, "dst", 'P', RV64),
+  INSN(pasub_w, "dst", 'P', RV64),
+  INSN(pasubu_w, "dst", 'P', RV64),
+  INSN(pas_wx, "dst", 'P', RV64),
+  INSN(pmax_w, "dst", 'P', RV64),
+  INSN(pmaxu_w, "dst", 'P', RV64),
+  INSN(pmin_w, "dst", 'P', RV64),
+  INSN(pminu_w, "dst", 'P', RV64),
+  INSN(pmseq_w, "dst", 'P', RV64),
+  INSN(pmslt_w, "dst", 'P', RV64),
+  INSN(pmsltu_w, "dst", 'P', RV64),
+  INSN(psadd_w, "dst", 'P', RV64),
+  INSN(psaddu_w, "dst", 'P', RV64),
+  INSN(psa_wx, "dst", 'P', RV64),
+  INSN(psas_wx, "dst", 'P', RV64),
+  INSN(pssa_wx, "dst", 'P', RV64),
+  INSN(pssub_w, "dst", 'P', RV64),
+  INSN(pssubu_w, "dst", 'P', RV64),
+  INSN(psub_w, "dst", 'P', RV64),
+  INSN(psh1add_w, "dst", 'P', RV64),
+  INSN(pssh1sadd_w, "dst", 'P', RV64),
+  INSN(psll_ws, "dst", 'P', RV64),
+  INSN(psra_ws, "dst", 'P', RV64),
+  INSN(psrl_ws, "dst", 'P', RV64),
+  INSN(pssha_ws, "dst", 'P', RV64),
+  INSN(psshar_ws, "dst", 'P', RV64),
+  INSN(psshl_ws, "dst", 'P', RV64),
+  INSN(psshlr_ws, "dst", 'P', RV64),
+  INSN(shl, "dst", 'P', RV64),
+  INSN(shlr, "dst", 'P', RV64),
+  INSN(pnclipp_b, "dst", 'P', RV64),
+  INSN(pnclipp_h, "dst", 'P', RV64),
+  INSN(pnclipp_w, "dst", 'P', RV64),
+  INSN(pnclipup_b, "dst", 'P', RV64),
+  INSN(pnclipup_h, "dst", 'P', RV64),
+  INSN(pnclipup_w, "dst", 'P', RV64),
+  INSN(ppaireo_w, "dst", 'P', RV64),
+  INSN(ppairoe_w, "dst", 'P', RV64),
+  INSN(ppairo_w, "dst", 'P', RV64),
+  INSN(predsum_ws, "dst", 'P', RV64),
+  INSN(predsumu_ws, "dst", 'P', RV64),
+  INSN(pmul_w_h00, "dst", 'P', RV64),
+  INSN(pmul_w_h01, "dst", 'P', RV64),
+  INSN(pmul_w_h11, "dst", 'P', RV64),
+  INSN(pmulu_w_h00, "dst", 'P', RV64),
+  INSN(pmulu_w_h01, "dst", 'P', RV64),
+  INSN(pmulu_w_h11, "dst", 'P', RV64),
+  INSN(pmulsu_w_h00, "dst", 'P', RV64),
+  INSN(pmulsu_w_h11, "dst", 'P', RV64),
+  INSN(pmulh_w, "dst", 'P', RV64),
+  INSN(pmulhu_w, "dst", 'P', RV64),
+  INSN(pmulhsu_w, "dst", 'P', RV64),
+  INSN(pmulh_w_h0, "dst", 'P', RV64),
+  INSN(pmulh_w_h1, "dst", 'P', RV64),
+  INSN(pmulhsu_w_h0, "dst", 'P', RV64),
+  INSN(pmulhsu_w_h1, "dst", 'P', RV64),
+  INSN(pmulhr_w, "dst", 'P', RV64),
+  INSN(pmulhru_w, "dst", 'P', RV64),
+  INSN(pmulhrsu_w, "dst", 'P', RV64),
+  INSN(pmulq_w, "dst", 'P', RV64),
+  INSN(pmulqr_w, "dst", 'P', RV64),
+  INSN(pmacc_w_h00, "dst", 'P', RV64),
+  INSN(pmacc_w_h01, "dst", 'P', RV64),
+  INSN(pmacc_w_h11, "dst", 'P', RV64),
+  INSN(pmaccu_w_h00, "dst", 'P', RV64),
+  INSN(pmaccu_w_h01, "dst", 'P', RV64),
+  INSN(pmaccu_w_h11, "dst", 'P', RV64),
+  INSN(pmaccsu_w_h00, "dst", 'P', RV64),
+  INSN(pmaccsu_w_h11, "dst", 'P', RV64),
+  INSN(pmhacc_w, "dst", 'P', RV64),
+  INSN(pmhaccu_w, "dst", 'P', RV64),
+  INSN(pmhaccsu_w, "dst", 'P', RV64),
+  INSN(pmhacc_w_h0, "dst", 'P', RV64),
+  INSN(pmhacc_w_h1, "dst", 'P', RV64),
+  INSN(pmhaccsu_w_h0, "dst", 'P', RV64),
+  INSN(pmhaccsu_w_h1, "dst", 'P', RV64),
+  INSN(pmhracc_w, "dst", 'P', RV64),
+  INSN(pmhraccu_w, "dst", 'P', RV64),
+  INSN(pmhraccsu_w, "dst", 'P', RV64),
+  INSN(pmqacc_w_h00, "dst", 'P', RV64),
+  INSN(pmqacc_w_h01, "dst", 'P', RV64),
+  INSN(pmqacc_w_h11, "dst", 'P', RV64),
+  INSN(pmqracc_w_h00, "dst", 'P', RV64),
+  INSN(pmqracc_w_h01, "dst", 'P', RV64),
+  INSN(pmqracc_w_h11, "dst", 'P', RV64),
+  INSN(pmq2add_w, "dst", 'P', RV64),
+  INSN(pmq2adda_w, "dst", 'P', RV64),
+  INSN(pmqr2add_w, "dst", 'P', RV64),
+  INSN(pmqr2adda_w, "dst", 'P', RV64),
+  INSN(pm2add_w, "dst", 'P', RV64),
+  INSN(pm2add_wx, "dst", 'P', RV64),
+  INSN(pm2addu_w, "dst", 'P', RV64),
+  INSN(pm2addsu_w, "dst", 'P', RV64),
+  INSN(pm2adda_w, "dst", 'P', RV64),
+  INSN(pm2adda_wx, "dst", 'P', RV64),
+  INSN(pm2addau_w, "dst", 'P', RV64),
+  INSN(pm2addasu_w, "dst", 'P', RV64),
+  INSN(pm2sub_w, "dst", 'P', RV64),
+  INSN(pm2sub_wx, "dst", 'P', RV64),
+  INSN(pm2suba_w, "dst", 'P', RV64),
+  INSN(pm2suba_wx, "dst", 'P', RV64),
+  INSN(pm4add_h, "dst", 'P', RV64),
+  INSN(pm4addu_h, "dst", 'P', RV64),
+  INSN(pm4addsu_h, "dst", 'P', RV64),
+  INSN(pm4adda_h, "dst", 'P', RV64),
+  INSN(pm4addau_h, "dst", 'P', RV64),
+  INSN(pm4addasu_h, "dst", 'P', RV64),
+  INSN(psext_w_b, "ds", 'P', RV64),
+  INSN(psext_w_h, "ds", 'P', RV64),
+  INSN(zip16p, "ds", 'P', RV64),
+  INSN(zip16hp, "ds", 'P', RV64),
+  INSN(pslli_w, "ds<", 'P', RV64),
+  INSN(psrai_w, "ds<", 'P', RV64),
+  INSN(psrli_w, "ds<", 'P', RV64),
+  INSN(psrari_w, "ds<", 'P', RV64),
+  INSN(psati_w, "ds<", 'P', RV64),
+  INSN(pusati_w, "ds<", 'P', RV64),
+  INSN(psslai_w, "ds<", 'P', RV64),
+  INSN(pli_w, "d$", 'P', RV64),
+  INSN(plui_w, "d%", 'P', RV64),
+
+  // AMO instructions (4 variants: base/.rl/.aq/.aqrl)
+  // ZAAMO
+  {"amoadd_w", MATCH_AMOADD_W, MASK_AMOADD_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoadd_w_rl", MATCH_AMOADD_W | MASK_RL, MASK_AMOADD_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoadd_w_aq", MATCH_AMOADD_W | MASK_AQ, MASK_AMOADD_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoadd_w_aqrl", MATCH_AMOADD_W | MASK_AQRL, MASK_AMOADD_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoswap_w", MATCH_AMOSWAP_W, MASK_AMOSWAP_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoswap_w_rl", MATCH_AMOSWAP_W | MASK_RL, MASK_AMOSWAP_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoswap_w_aq", MATCH_AMOSWAP_W | MASK_AQ, MASK_AMOSWAP_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoswap_w_aqrl", MATCH_AMOSWAP_W | MASK_AQRL, MASK_AMOSWAP_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoand_w", MATCH_AMOAND_W, MASK_AMOAND_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoand_w_rl", MATCH_AMOAND_W | MASK_RL, MASK_AMOAND_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoand_w_aq", MATCH_AMOAND_W | MASK_AQ, MASK_AMOAND_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoand_w_aqrl", MATCH_AMOAND_W | MASK_AQRL, MASK_AMOAND_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoor_w", MATCH_AMOOR_W, MASK_AMOOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoor_w_rl", MATCH_AMOOR_W | MASK_RL, MASK_AMOOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoor_w_aq", MATCH_AMOOR_W | MASK_AQ, MASK_AMOOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoor_w_aqrl", MATCH_AMOOR_W | MASK_AQRL, MASK_AMOOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoxor_w", MATCH_AMOXOR_W, MASK_AMOXOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoxor_w_rl", MATCH_AMOXOR_W | MASK_RL, MASK_AMOXOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoxor_w_aq", MATCH_AMOXOR_W | MASK_AQ, MASK_AMOXOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amoxor_w_aqrl", MATCH_AMOXOR_W | MASK_AQRL, MASK_AMOXOR_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomin_w", MATCH_AMOMIN_W, MASK_AMOMIN_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomin_w_rl", MATCH_AMOMIN_W | MASK_RL, MASK_AMOMIN_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomin_w_aq", MATCH_AMOMIN_W | MASK_AQ, MASK_AMOMIN_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomin_w_aqrl", MATCH_AMOMIN_W | MASK_AQRL, MASK_AMOMIN_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomax_w", MATCH_AMOMAX_W, MASK_AMOMAX_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomax_w_rl", MATCH_AMOMAX_W | MASK_RL, MASK_AMOMAX_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomax_w_aq", MATCH_AMOMAX_W | MASK_AQ, MASK_AMOMAX_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomax_w_aqrl", MATCH_AMOMAX_W | MASK_AQRL, MASK_AMOMAX_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amominu_w", MATCH_AMOMINU_W, MASK_AMOMINU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amominu_w_rl", MATCH_AMOMINU_W | MASK_RL, MASK_AMOMINU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amominu_w_aq", MATCH_AMOMINU_W | MASK_AQ, MASK_AMOMINU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amominu_w_aqrl", MATCH_AMOMINU_W | MASK_AQRL, MASK_AMOMINU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomaxu_w", MATCH_AMOMAXU_W, MASK_AMOMAXU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomaxu_w_rl", MATCH_AMOMAXU_W | MASK_RL, MASK_AMOMAXU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomaxu_w_aq", MATCH_AMOMAXU_W | MASK_AQ, MASK_AMOMAXU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  {"amomaxu_w_aqrl", MATCH_AMOMAXU_W | MASK_AQRL, MASK_AMOMAXU_W | MASK_AQRL, "dt(", EXT_ZAAMO},
+  // ZAAMO RV64
+  {"amoadd_d", MATCH_AMOADD_D, MASK_AMOADD_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoadd_d_rl", MATCH_AMOADD_D | MASK_RL, MASK_AMOADD_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoadd_d_aq", MATCH_AMOADD_D | MASK_AQ, MASK_AMOADD_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoadd_d_aqrl", MATCH_AMOADD_D | MASK_AQRL, MASK_AMOADD_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoswap_d", MATCH_AMOSWAP_D, MASK_AMOSWAP_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoswap_d_rl", MATCH_AMOSWAP_D | MASK_RL, MASK_AMOSWAP_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoswap_d_aq", MATCH_AMOSWAP_D | MASK_AQ, MASK_AMOSWAP_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoswap_d_aqrl", MATCH_AMOSWAP_D | MASK_AQRL, MASK_AMOSWAP_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoand_d", MATCH_AMOAND_D, MASK_AMOAND_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoand_d_rl", MATCH_AMOAND_D | MASK_RL, MASK_AMOAND_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoand_d_aq", MATCH_AMOAND_D | MASK_AQ, MASK_AMOAND_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoand_d_aqrl", MATCH_AMOAND_D | MASK_AQRL, MASK_AMOAND_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoor_d", MATCH_AMOOR_D, MASK_AMOOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoor_d_rl", MATCH_AMOOR_D | MASK_RL, MASK_AMOOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoor_d_aq", MATCH_AMOOR_D | MASK_AQ, MASK_AMOOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoor_d_aqrl", MATCH_AMOOR_D | MASK_AQRL, MASK_AMOOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoxor_d", MATCH_AMOXOR_D, MASK_AMOXOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoxor_d_rl", MATCH_AMOXOR_D | MASK_RL, MASK_AMOXOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoxor_d_aq", MATCH_AMOXOR_D | MASK_AQ, MASK_AMOXOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amoxor_d_aqrl", MATCH_AMOXOR_D | MASK_AQRL, MASK_AMOXOR_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomin_d", MATCH_AMOMIN_D, MASK_AMOMIN_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomin_d_rl", MATCH_AMOMIN_D | MASK_RL, MASK_AMOMIN_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomin_d_aq", MATCH_AMOMIN_D | MASK_AQ, MASK_AMOMIN_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomin_d_aqrl", MATCH_AMOMIN_D | MASK_AQRL, MASK_AMOMIN_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomax_d", MATCH_AMOMAX_D, MASK_AMOMAX_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomax_d_rl", MATCH_AMOMAX_D | MASK_RL, MASK_AMOMAX_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomax_d_aq", MATCH_AMOMAX_D | MASK_AQ, MASK_AMOMAX_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomax_d_aqrl", MATCH_AMOMAX_D | MASK_AQRL, MASK_AMOMAX_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amominu_d", MATCH_AMOMINU_D, MASK_AMOMINU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amominu_d_rl", MATCH_AMOMINU_D | MASK_RL, MASK_AMOMINU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amominu_d_aq", MATCH_AMOMINU_D | MASK_AQ, MASK_AMOMINU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amominu_d_aqrl", MATCH_AMOMINU_D | MASK_AQRL, MASK_AMOMINU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomaxu_d", MATCH_AMOMAXU_D, MASK_AMOMAXU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomaxu_d_rl", MATCH_AMOMAXU_D | MASK_RL, MASK_AMOMAXU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomaxu_d_aq", MATCH_AMOMAXU_D | MASK_AQ, MASK_AMOMAXU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  {"amomaxu_d_aqrl", MATCH_AMOMAXU_D | MASK_AQRL, MASK_AMOMAXU_D | MASK_AQRL, "dt(", EXT_ZAAMO, RV64},
+  // ZALRSC
+  {"lr_w", MATCH_LR_W, MASK_LR_W | MASK_AQRL, "d(", EXT_ZALRSC},
+  {"lr_w_rl", MATCH_LR_W | MASK_RL, MASK_LR_W | MASK_AQRL, "d(", EXT_ZALRSC},
+  {"lr_w_aq", MATCH_LR_W | MASK_AQ, MASK_LR_W | MASK_AQRL, "d(", EXT_ZALRSC},
+  {"lr_w_aqrl", MATCH_LR_W | MASK_AQRL, MASK_LR_W | MASK_AQRL, "d(", EXT_ZALRSC},
+  {"sc_w", MATCH_SC_W, MASK_SC_W | MASK_AQRL, "dt(", EXT_ZALRSC},
+  {"sc_w_rl", MATCH_SC_W | MASK_RL, MASK_SC_W | MASK_AQRL, "dt(", EXT_ZALRSC},
+  {"sc_w_aq", MATCH_SC_W | MASK_AQ, MASK_SC_W | MASK_AQRL, "dt(", EXT_ZALRSC},
+  {"sc_w_aqrl", MATCH_SC_W | MASK_AQRL, MASK_SC_W | MASK_AQRL, "dt(", EXT_ZALRSC},
+  // ZALRSC RV64
+  {"lr_d", MATCH_LR_D, MASK_LR_D | MASK_AQRL, "d(", EXT_ZALRSC, RV64},
+  {"lr_d_rl", MATCH_LR_D | MASK_RL, MASK_LR_D | MASK_AQRL, "d(", EXT_ZALRSC, RV64},
+  {"lr_d_aq", MATCH_LR_D | MASK_AQ, MASK_LR_D | MASK_AQRL, "d(", EXT_ZALRSC, RV64},
+  {"lr_d_aqrl", MATCH_LR_D | MASK_AQRL, MASK_LR_D | MASK_AQRL, "d(", EXT_ZALRSC, RV64},
+  {"sc_d", MATCH_SC_D, MASK_SC_D | MASK_AQRL, "dt(", EXT_ZALRSC, RV64},
+  {"sc_d_rl", MATCH_SC_D | MASK_RL, MASK_SC_D | MASK_AQRL, "dt(", EXT_ZALRSC, RV64},
+  {"sc_d_aq", MATCH_SC_D | MASK_AQ, MASK_SC_D | MASK_AQRL, "dt(", EXT_ZALRSC, RV64},
+  {"sc_d_aqrl", MATCH_SC_D | MASK_AQRL, MASK_SC_D | MASK_AQRL, "dt(", EXT_ZALRSC, RV64},
+  // ZACAS
+  {"amocas_w", MATCH_AMOCAS_W, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_w_rl", MATCH_AMOCAS_W | MASK_RL, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_w_aq", MATCH_AMOCAS_W | MASK_AQ, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_w_aqrl", MATCH_AMOCAS_W | MASK_AQRL, MASK_AMOCAS_W | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_d", MATCH_AMOCAS_D, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_d_rl", MATCH_AMOCAS_D | MASK_RL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_d_aq", MATCH_AMOCAS_D | MASK_AQ, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_d_aqrl", MATCH_AMOCAS_D | MASK_AQRL, MASK_AMOCAS_D | MASK_AQRL, "dt(", EXT_ZACAS},
+  {"amocas_q", MATCH_AMOCAS_Q, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
+  {"amocas_q_rl", MATCH_AMOCAS_Q | MASK_RL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
+  {"amocas_q_aq", MATCH_AMOCAS_Q | MASK_AQ, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
+  {"amocas_q_aqrl", MATCH_AMOCAS_Q | MASK_AQRL, MASK_AMOCAS_Q | MASK_AQRL, "dt(", EXT_ZACAS, RV64},
+  // ZABHA
+  {"amoadd_b", MATCH_AMOADD_B, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_b_rl", MATCH_AMOADD_B | MASK_RL, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_b_aq", MATCH_AMOADD_B | MASK_AQ, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_b_aqrl", MATCH_AMOADD_B | MASK_AQRL, MASK_AMOADD_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_b", MATCH_AMOSWAP_B, MASK_AMOSWAP_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_b_rl", MATCH_AMOSWAP_B | MASK_RL, MASK_AMOSWAP_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_b_aq", MATCH_AMOSWAP_B | MASK_AQ, MASK_AMOSWAP_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_b_aqrl", MATCH_AMOSWAP_B | MASK_AQRL, MASK_AMOSWAP_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_b", MATCH_AMOAND_B, MASK_AMOAND_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_b_rl", MATCH_AMOAND_B | MASK_RL, MASK_AMOAND_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_b_aq", MATCH_AMOAND_B | MASK_AQ, MASK_AMOAND_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_b_aqrl", MATCH_AMOAND_B | MASK_AQRL, MASK_AMOAND_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_b", MATCH_AMOOR_B, MASK_AMOOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_b_rl", MATCH_AMOOR_B | MASK_RL, MASK_AMOOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_b_aq", MATCH_AMOOR_B | MASK_AQ, MASK_AMOOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_b_aqrl", MATCH_AMOOR_B | MASK_AQRL, MASK_AMOOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_b", MATCH_AMOXOR_B, MASK_AMOXOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_b_rl", MATCH_AMOXOR_B | MASK_RL, MASK_AMOXOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_b_aq", MATCH_AMOXOR_B | MASK_AQ, MASK_AMOXOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_b_aqrl", MATCH_AMOXOR_B | MASK_AQRL, MASK_AMOXOR_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_b", MATCH_AMOMIN_B, MASK_AMOMIN_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_b_rl", MATCH_AMOMIN_B | MASK_RL, MASK_AMOMIN_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_b_aq", MATCH_AMOMIN_B | MASK_AQ, MASK_AMOMIN_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_b_aqrl", MATCH_AMOMIN_B | MASK_AQRL, MASK_AMOMIN_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_b", MATCH_AMOMAX_B, MASK_AMOMAX_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_b_rl", MATCH_AMOMAX_B | MASK_RL, MASK_AMOMAX_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_b_aq", MATCH_AMOMAX_B | MASK_AQ, MASK_AMOMAX_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_b_aqrl", MATCH_AMOMAX_B | MASK_AQRL, MASK_AMOMAX_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_b", MATCH_AMOMINU_B, MASK_AMOMINU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_b_rl", MATCH_AMOMINU_B | MASK_RL, MASK_AMOMINU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_b_aq", MATCH_AMOMINU_B | MASK_AQ, MASK_AMOMINU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_b_aqrl", MATCH_AMOMINU_B | MASK_AQRL, MASK_AMOMINU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_b", MATCH_AMOMAXU_B, MASK_AMOMAXU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_b_rl", MATCH_AMOMAXU_B | MASK_RL, MASK_AMOMAXU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_b_aq", MATCH_AMOMAXU_B | MASK_AQ, MASK_AMOMAXU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_b_aqrl", MATCH_AMOMAXU_B | MASK_AQRL, MASK_AMOMAXU_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_b", MATCH_AMOCAS_B, MASK_AMOCAS_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_b_rl", MATCH_AMOCAS_B | MASK_RL, MASK_AMOCAS_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_b_aq", MATCH_AMOCAS_B | MASK_AQ, MASK_AMOCAS_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_b_aqrl", MATCH_AMOCAS_B | MASK_AQRL, MASK_AMOCAS_B | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_h", MATCH_AMOADD_H, MASK_AMOADD_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_h_rl", MATCH_AMOADD_H | MASK_RL, MASK_AMOADD_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_h_aq", MATCH_AMOADD_H | MASK_AQ, MASK_AMOADD_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoadd_h_aqrl", MATCH_AMOADD_H | MASK_AQRL, MASK_AMOADD_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_h", MATCH_AMOSWAP_H, MASK_AMOSWAP_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_h_rl", MATCH_AMOSWAP_H | MASK_RL, MASK_AMOSWAP_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_h_aq", MATCH_AMOSWAP_H | MASK_AQ, MASK_AMOSWAP_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoswap_h_aqrl", MATCH_AMOSWAP_H | MASK_AQRL, MASK_AMOSWAP_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_h", MATCH_AMOAND_H, MASK_AMOAND_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_h_rl", MATCH_AMOAND_H | MASK_RL, MASK_AMOAND_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_h_aq", MATCH_AMOAND_H | MASK_AQ, MASK_AMOAND_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoand_h_aqrl", MATCH_AMOAND_H | MASK_AQRL, MASK_AMOAND_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_h", MATCH_AMOOR_H, MASK_AMOOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_h_rl", MATCH_AMOOR_H | MASK_RL, MASK_AMOOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_h_aq", MATCH_AMOOR_H | MASK_AQ, MASK_AMOOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoor_h_aqrl", MATCH_AMOOR_H | MASK_AQRL, MASK_AMOOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_h", MATCH_AMOXOR_H, MASK_AMOXOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_h_rl", MATCH_AMOXOR_H | MASK_RL, MASK_AMOXOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_h_aq", MATCH_AMOXOR_H | MASK_AQ, MASK_AMOXOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amoxor_h_aqrl", MATCH_AMOXOR_H | MASK_AQRL, MASK_AMOXOR_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_h", MATCH_AMOMIN_H, MASK_AMOMIN_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_h_rl", MATCH_AMOMIN_H | MASK_RL, MASK_AMOMIN_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_h_aq", MATCH_AMOMIN_H | MASK_AQ, MASK_AMOMIN_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomin_h_aqrl", MATCH_AMOMIN_H | MASK_AQRL, MASK_AMOMIN_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_h", MATCH_AMOMAX_H, MASK_AMOMAX_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_h_rl", MATCH_AMOMAX_H | MASK_RL, MASK_AMOMAX_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_h_aq", MATCH_AMOMAX_H | MASK_AQ, MASK_AMOMAX_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomax_h_aqrl", MATCH_AMOMAX_H | MASK_AQRL, MASK_AMOMAX_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_h", MATCH_AMOMINU_H, MASK_AMOMINU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_h_rl", MATCH_AMOMINU_H | MASK_RL, MASK_AMOMINU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_h_aq", MATCH_AMOMINU_H | MASK_AQ, MASK_AMOMINU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amominu_h_aqrl", MATCH_AMOMINU_H | MASK_AQRL, MASK_AMOMINU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_h", MATCH_AMOMAXU_H, MASK_AMOMAXU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_h_rl", MATCH_AMOMAXU_H | MASK_RL, MASK_AMOMAXU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_h_aq", MATCH_AMOMAXU_H | MASK_AQ, MASK_AMOMAXU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amomaxu_h_aqrl", MATCH_AMOMAXU_H | MASK_AQRL, MASK_AMOMAXU_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_h", MATCH_AMOCAS_H, MASK_AMOCAS_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_h_rl", MATCH_AMOCAS_H | MASK_RL, MASK_AMOCAS_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_h_aq", MATCH_AMOCAS_H | MASK_AQ, MASK_AMOCAS_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  {"amocas_h_aqrl", MATCH_AMOCAS_H | MASK_AQRL, MASK_AMOCAS_H | MASK_AQRL, "dt(", EXT_ZABHA},
+  // ZICFISS AMO
+  {"ssamoswap_w", MATCH_SSAMOSWAP_W, MASK_SSAMOSWAP_W | MASK_AQRL, "dt(", EXT_ZICFISS},
+  {"ssamoswap_w_rl", MATCH_SSAMOSWAP_W | MASK_RL, MASK_SSAMOSWAP_W | MASK_AQRL, "dt(", EXT_ZICFISS},
+  {"ssamoswap_w_aq", MATCH_SSAMOSWAP_W | MASK_AQ, MASK_SSAMOSWAP_W | MASK_AQRL, "dt(", EXT_ZICFISS},
+  {"ssamoswap_w_aqrl", MATCH_SSAMOSWAP_W | MASK_AQRL, MASK_SSAMOSWAP_W | MASK_AQRL, "dt(", EXT_ZICFISS},
+  {"ssamoswap_d", MATCH_SSAMOSWAP_D, MASK_SSAMOSWAP_D | MASK_AQRL, "dt(", EXT_ZICFISS, RV64},
+  {"ssamoswap_d_rl", MATCH_SSAMOSWAP_D | MASK_RL, MASK_SSAMOSWAP_D | MASK_AQRL, "dt(", EXT_ZICFISS, RV64},
+  {"ssamoswap_d_aq", MATCH_SSAMOSWAP_D | MASK_AQ, MASK_SSAMOSWAP_D | MASK_AQRL, "dt(", EXT_ZICFISS, RV64},
+  {"ssamoswap_d_aqrl", MATCH_SSAMOSWAP_D | MASK_AQRL, MASK_SSAMOSWAP_D | MASK_AQRL, "dt(", EXT_ZICFISS, RV64},
+  // ZIMOP: all mop.r/mop.rr variants as explicit rows.
+  // Zicfiss sspush/sspopchk have higher priority (earlier in table)
+  // and will correctly shadow the mop.r.28/mop.rr.7 overlapping encodings.
+  INSN(mop_r_0, "ds", EXT_ZIMOP),
+  INSN(mop_r_1, "ds", EXT_ZIMOP),
+  INSN(mop_r_2, "ds", EXT_ZIMOP),
+  INSN(mop_r_3, "ds", EXT_ZIMOP),
+  INSN(mop_r_4, "ds", EXT_ZIMOP),
+  INSN(mop_r_5, "ds", EXT_ZIMOP),
+  INSN(mop_r_6, "ds", EXT_ZIMOP),
+  INSN(mop_r_7, "ds", EXT_ZIMOP),
+  INSN(mop_r_8, "ds", EXT_ZIMOP),
+  INSN(mop_r_9, "ds", EXT_ZIMOP),
+  INSN(mop_r_10, "ds", EXT_ZIMOP),
+  INSN(mop_r_11, "ds", EXT_ZIMOP),
+  INSN(mop_r_12, "ds", EXT_ZIMOP),
+  INSN(mop_r_13, "ds", EXT_ZIMOP),
+  INSN(mop_r_14, "ds", EXT_ZIMOP),
+  INSN(mop_r_15, "ds", EXT_ZIMOP),
+  INSN(mop_r_16, "ds", EXT_ZIMOP),
+  INSN(mop_r_17, "ds", EXT_ZIMOP),
+  INSN(mop_r_18, "ds", EXT_ZIMOP),
+  INSN(mop_r_19, "ds", EXT_ZIMOP),
+  INSN(mop_r_20, "ds", EXT_ZIMOP),
+  INSN(mop_r_21, "ds", EXT_ZIMOP),
+  INSN(mop_r_22, "ds", EXT_ZIMOP),
+  INSN(mop_r_23, "ds", EXT_ZIMOP),
+  INSN(mop_r_24, "ds", EXT_ZIMOP),
+  INSN(mop_r_25, "ds", EXT_ZIMOP),
+  INSN(mop_r_26, "ds", EXT_ZIMOP),
+  INSN(mop_r_27, "ds", EXT_ZIMOP),
+  INSN(mop_r_28, "ds", EXT_ZIMOP),
+  INSN(mop_r_29, "ds", EXT_ZIMOP),
+  INSN(mop_r_30, "ds", EXT_ZIMOP),
+  INSN(mop_r_31, "ds", EXT_ZIMOP),
+  INSN(mop_rr_0, "dst", EXT_ZIMOP),
+  INSN(mop_rr_1, "dst", EXT_ZIMOP),
+  INSN(mop_rr_2, "dst", EXT_ZIMOP),
+  INSN(mop_rr_3, "dst", EXT_ZIMOP),
+  INSN(mop_rr_4, "dst", EXT_ZIMOP),
+  INSN(mop_rr_5, "dst", EXT_ZIMOP),
+  INSN(mop_rr_6, "dst", EXT_ZIMOP),
+  INSN(mop_rr_7, "dst", EXT_ZIMOP),
+
+  // VECTOR instructions (has_any_vector)
+  INSN(vsetivli, "dzW", ANY_V),
+  INSN(vsetvli, "dsW", ANY_V),
+  INSN(vsetvl, "dst", ANY_V),
+  INSN(vlm_v, "A(?k", ANY_V),
+  INSN(vsm_v, "G(?k", ANY_V),
+  {"vs1r.v", MATCH_VS1R_V, MASK_VS1R_V | (0x7ul<<29), "G(", ANY_V},
+  {"vs2r.v", MATCH_VS2R_V, MASK_VS2R_V | (0x7ul<<29), "G(", ANY_V},
+  {"vs4r.v", MATCH_VS4R_V, MASK_VS4R_V | (0x7ul<<29), "G(", ANY_V},
+  {"vs8r.v", MATCH_VS8R_V, MASK_VS8R_V | (0x7ul<<29), "G(", ANY_V},
+  INSN(vadd_vv, "ACB?k", ANY_V),
+  INSN(vadd_vx, "ACs?k", ANY_V),
+  INSN(vadd_vi, "AC5?k", ANY_V),
+  INSN(vsub_vv, "ACB?k", ANY_V),
+  INSN(vsub_vx, "ACs?k", ANY_V),
+  INSN(vrsub_vx, "ACs?k", ANY_V),
+  INSN(vrsub_vi, "AC5?k", ANY_V),
+  INSN(vminu_vv, "ACB?k", ANY_V),
+  INSN(vminu_vx, "ACs?k", ANY_V),
+  INSN(vmin_vv, "ACB?k", ANY_V),
+  INSN(vmin_vx, "ACs?k", ANY_V),
+  INSN(vmaxu_vv, "ACB?k", ANY_V),
+  INSN(vmaxu_vx, "ACs?k", ANY_V),
+  INSN(vmax_vv, "ACB?k", ANY_V),
+  INSN(vmax_vx, "ACs?k", ANY_V),
+  INSN(vand_vv, "ACB?k", ANY_V),
+  INSN(vand_vx, "ACs?k", ANY_V),
+  INSN(vand_vi, "AC5?k", ANY_V),
+  INSN(vor_vv, "ACB?k", ANY_V),
+  INSN(vor_vx, "ACs?k", ANY_V),
+  INSN(vor_vi, "AC5?k", ANY_V),
+  INSN(vxor_vv, "ACB?k", ANY_V),
+  INSN(vxor_vx, "ACs?k", ANY_V),
+  INSN(vxor_vi, "AC5?k", ANY_V),
+  INSN(vrgather_vv, "ACB?k", ANY_V),
+  INSN(vrgather_vx, "ACs?k", ANY_V),
+  INSN(vrgather_vi, "ACz?k", ANY_V),
+  INSN(vrgatherei16_vv, "ACB?k", ANY_V),
+  INSN(vslideup_vx, "ACs?k", ANY_V),
+  INSN(vslideup_vi, "ACz?k", ANY_V),
+  INSN(vslidedown_vx, "ACs?k", ANY_V),
+  INSN(vslidedown_vi, "ACz?k", ANY_V),
+  {"vadc_vvm", MATCH_VADC_VVM, MASK_VADC_VVM|(1<<25), "ACBK", ANY_V},
+  {"vadc_vxm", MATCH_VADC_VXM, MASK_VADC_VXM|(1<<25), "ACsK", ANY_V},
+  {"vadc_vim", MATCH_VADC_VIM, MASK_VADC_VIM|(1<<25), "AC5K", ANY_V},
+  {"vsbc_vvm", MATCH_VSBC_VVM, MASK_VSBC_VVM|(1<<25), "ACBK", ANY_V},
+  {"vsbc_vxm", MATCH_VSBC_VXM, MASK_VSBC_VXM|(1<<25), "ACsK", ANY_V},
+  {"vmadc_vvm", MATCH_VMADC_VVM, MASK_VMADC_VVM|(1<<25), "ACBK", ANY_V},
+  {"vmadc_vxm", MATCH_VMADC_VXM, MASK_VMADC_VXM|(1<<25), "ACsK", ANY_V},
+  {"vmadc_vim", MATCH_VMADC_VIM, MASK_VMADC_VIM|(1<<25), "AC5K", ANY_V},
+  INSN(vmadc_vv, "ACB?k", ANY_V),
+  INSN(vmadc_vx, "ACs?k", ANY_V),
+  INSN(vmadc_vi, "AC5?k", ANY_V),
+  {"vmsbc_vvm", MATCH_VMSBC_VVM, MASK_VMSBC_VVM|(1<<25), "ACBK", ANY_V},
+  {"vmsbc_vxm", MATCH_VMSBC_VXM, MASK_VMSBC_VXM|(1<<25), "ACsK", ANY_V},
+  INSN(vmsbc_vv, "ACB?k", ANY_V),
+  INSN(vmsbc_vx, "ACs?k", ANY_V),
+  {"vmerge_vvm", MATCH_VMERGE_VVM, MASK_VMERGE_VVM|(1<<25), "ACBK", ANY_V},
+  {"vmerge_vxm", MATCH_VMERGE_VXM, MASK_VMERGE_VXM|(1<<25), "ACsK", ANY_V},
+  {"vmerge_vim", MATCH_VMERGE_VIM, MASK_VMERGE_VIM|(1<<25), "AC5K", ANY_V},
+  INSN(vmv_v_i, "A5", ANY_V),
+  INSN(vmv_v_v, "AB", ANY_V),
+  INSN(vmv_v_x, "As", ANY_V),
+  INSN(vmseq_vv, "ACB?k", ANY_V),
+  INSN(vmseq_vx, "ACs?k", ANY_V),
+  INSN(vmseq_vi, "AC5?k", ANY_V),
+  INSN(vmsne_vv, "ACB?k", ANY_V),
+  INSN(vmsne_vx, "ACs?k", ANY_V),
+  INSN(vmsne_vi, "AC5?k", ANY_V),
+  INSN(vmsltu_vv, "ACB?k", ANY_V),
+  INSN(vmsltu_vx, "ACs?k", ANY_V),
+  INSN(vmslt_vv, "ACB?k", ANY_V),
+  INSN(vmslt_vx, "ACs?k", ANY_V),
+  INSN(vmsleu_vv, "ACB?k", ANY_V),
+  INSN(vmsleu_vx, "ACs?k", ANY_V),
+  INSN(vmsleu_vi, "AC5?k", ANY_V),
+  INSN(vmsle_vv, "ACB?k", ANY_V),
+  INSN(vmsle_vx, "ACs?k", ANY_V),
+  INSN(vmsle_vi, "AC5?k", ANY_V),
+  INSN(vmsgtu_vx, "ACs?k", ANY_V),
+  INSN(vmsgtu_vi, "AC5?k", ANY_V),
+  INSN(vmsgt_vx, "ACs?k", ANY_V),
+  INSN(vmsgt_vi, "AC5?k", ANY_V),
+  INSN(vsaddu_vv, "ACB?k", ANY_V),
+  INSN(vsaddu_vx, "ACs?k", ANY_V),
+  INSN(vsaddu_vi, "AC5?k", ANY_V),
+  INSN(vsadd_vv, "ACB?k", ANY_V),
+  INSN(vsadd_vx, "ACs?k", ANY_V),
+  INSN(vsadd_vi, "AC5?k", ANY_V),
+  INSN(vssubu_vv, "ACB?k", ANY_V),
+  INSN(vssubu_vx, "ACs?k", ANY_V),
+  INSN(vssub_vv, "ACB?k", ANY_V),
+  INSN(vssub_vx, "ACs?k", ANY_V),
+  INSN(vsll_vv, "ACB?k", ANY_V),
+  INSN(vsll_vx, "ACs?k", ANY_V),
+  INSN(vsll_vi, "ACz?k", ANY_V),
+  INSN(vmv1r_v, "AC", ANY_V),
+  INSN(vmv2r_v, "AC", ANY_V),
+  INSN(vmv4r_v, "AC", ANY_V),
+  INSN(vmv8r_v, "AC", ANY_V),
+  INSN(vsmul_vv, "ACB?k", ANY_V),
+  INSN(vsmul_vx, "ACs?k", ANY_V),
+  INSN(vsrl_vv, "ACB?k", ANY_V),
+  INSN(vsrl_vx, "ACs?k", ANY_V),
+  INSN(vsrl_vi, "ACz?k", ANY_V),
+  INSN(vsra_vv, "ACB?k", ANY_V),
+  INSN(vsra_vx, "ACs?k", ANY_V),
+  INSN(vsra_vi, "ACz?k", ANY_V),
+  INSN(vssrl_vv, "ACB?k", ANY_V),
+  INSN(vssrl_vx, "ACs?k", ANY_V),
+  INSN(vssrl_vi, "ACz?k", ANY_V),
+  INSN(vssra_vv, "ACB?k", ANY_V),
+  INSN(vssra_vx, "ACs?k", ANY_V),
+  INSN(vssra_vi, "ACz?k", ANY_V),
+  INSN(vnsrl_wv, "ACB?k", ANY_V),
+  INSN(vnsrl_wx, "ACs?k", ANY_V),
+  INSN(vnsrl_wi, "ACz?k", ANY_V),
+  INSN(vnsra_wv, "ACB?k", ANY_V),
+  INSN(vnsra_wx, "ACs?k", ANY_V),
+  INSN(vnsra_wi, "ACz?k", ANY_V),
+  INSN(vnclipu_wv, "ACB?k", ANY_V),
+  INSN(vnclipu_wx, "ACs?k", ANY_V),
+  INSN(vnclipu_wi, "ACz?k", ANY_V),
+  INSN(vnclip_wv, "ACB?k", ANY_V),
+  INSN(vnclip_wx, "ACs?k", ANY_V),
+  INSN(vnclip_wi, "ACz?k", ANY_V),
+  INSN(vwredsumu_vs, "ACB?k", ANY_V),
+  INSN(vwredsum_vs, "ACB?k", ANY_V),
+  INSN(vaaddu_vv, "ACB?k", ANY_V),
+  INSN(vaaddu_vx, "ACs?k", ANY_V),
+  INSN(vaadd_vv, "ACB?k", ANY_V),
+  INSN(vaadd_vx, "ACs?k", ANY_V),
+  INSN(vasubu_vv, "ACB?k", ANY_V),
+  INSN(vasubu_vx, "ACs?k", ANY_V),
+  INSN(vasub_vv, "ACB?k", ANY_V),
+  INSN(vasub_vx, "ACs?k", ANY_V),
+  INSN(vredsum_vs, "ACB?k", ANY_V),
+  INSN(vredand_vs, "ACB?k", ANY_V),
+  INSN(vredor_vs, "ACB?k", ANY_V),
+  INSN(vredxor_vs, "ACB?k", ANY_V),
+  INSN(vredminu_vs, "ACB?k", ANY_V),
+  INSN(vredmin_vs, "ACB?k", ANY_V),
+  INSN(vredmaxu_vs, "ACB?k", ANY_V),
+  INSN(vredmax_vs, "ACB?k", ANY_V),
+  INSN(vslide1up_vx, "ACs?k", ANY_V),
+  INSN(vslide1down_vx, "ACs?k", ANY_V),
+  INSN(vmv_x_s, "dC", ANY_V),
+  INSN(vcpop_m, "dC?k", ANY_V),
+  INSN(vfirst_m, "dC?k", ANY_V),
+  INSN(vmv_s_x, "As", ANY_V),
+  INSN(vzext_vf2, "AC?k", ANY_V),
+  INSN(vsext_vf2, "AC?k", ANY_V),
+  INSN(vzext_vf4, "AC?k", ANY_V),
+  INSN(vsext_vf4, "AC?k", ANY_V),
+  INSN(vzext_vf8, "AC?k", ANY_V),
+  INSN(vsext_vf8, "AC?k", ANY_V),
+  INSN(vmsbf_m, "AC?k", ANY_V),
+  INSN(vmsof_m, "AC?k", ANY_V),
+  INSN(vmsif_m, "AC?k", ANY_V),
+  INSN(viota_m, "AC?k", ANY_V),
+  INSN(vid_v, "A?k", ANY_V),
+  INSN(vcompress_vm, "ACB", ANY_V),
+  INSN(vmandn_mm, "ACB?k", ANY_V),
+  INSN(vmand_mm, "ACB?k", ANY_V),
+  INSN(vmor_mm, "ACB?k", ANY_V),
+  INSN(vmxor_mm, "ACB?k", ANY_V),
+  INSN(vmorn_mm, "ACB?k", ANY_V),
+  INSN(vmnand_mm, "ACB?k", ANY_V),
+  INSN(vmnor_mm, "ACB?k", ANY_V),
+  INSN(vmxnor_mm, "ACB?k", ANY_V),
+  INSN(vdivu_vv, "ACB?k", ANY_V),
+  INSN(vdivu_vx, "ACs?k", ANY_V),
+  INSN(vdiv_vv, "ACB?k", ANY_V),
+  INSN(vdiv_vx, "ACs?k", ANY_V),
+  INSN(vremu_vv, "ACB?k", ANY_V),
+  INSN(vremu_vx, "ACs?k", ANY_V),
+  INSN(vrem_vv, "ACB?k", ANY_V),
+  INSN(vrem_vx, "ACs?k", ANY_V),
+  INSN(vmulhu_vv, "ACB?k", ANY_V),
+  INSN(vmulhu_vx, "ACs?k", ANY_V),
+  INSN(vmul_vv, "ACB?k", ANY_V),
+  INSN(vmul_vx, "ACs?k", ANY_V),
+  INSN(vmulhsu_vv, "ACB?k", ANY_V),
+  INSN(vmulhsu_vx, "ACs?k", ANY_V),
+  INSN(vmulh_vv, "ACB?k", ANY_V),
+  INSN(vmulh_vx, "ACs?k", ANY_V),
+  INSN(vmadd_vv, "ABC?k", ANY_V),
+  INSN(vmadd_vx, "AsC?k", ANY_V),
+  INSN(vnmsub_vv, "ABC?k", ANY_V),
+  INSN(vnmsub_vx, "AsC?k", ANY_V),
+  INSN(vmacc_vv, "ABC?k", ANY_V),
+  INSN(vmacc_vx, "AsC?k", ANY_V),
+  INSN(vnmsac_vv, "ABC?k", ANY_V),
+  INSN(vnmsac_vx, "AsC?k", ANY_V),
+  INSN(vwaddu_vv, "ACB?k", ANY_V),
+  INSN(vwaddu_vx, "ACs?k", ANY_V),
+  INSN(vwadd_vv, "ACB?k", ANY_V),
+  INSN(vwadd_vx, "ACs?k", ANY_V),
+  INSN(vwsubu_vv, "ACB?k", ANY_V),
+  INSN(vwsubu_vx, "ACs?k", ANY_V),
+  INSN(vwsub_vv, "ACB?k", ANY_V),
+  INSN(vwsub_vx, "ACs?k", ANY_V),
+  INSN(vwaddu_wv, "ACB?k", ANY_V),
+  INSN(vwaddu_wx, "ACs?k", ANY_V),
+  INSN(vwadd_wv, "ACB?k", ANY_V),
+  INSN(vwadd_wx, "ACs?k", ANY_V),
+  INSN(vwsubu_wv, "ACB?k", ANY_V),
+  INSN(vwsubu_wx, "ACs?k", ANY_V),
+  INSN(vwsub_wv, "ACB?k", ANY_V),
+  INSN(vwsub_wx, "ACs?k", ANY_V),
+  INSN(vwmulu_vv, "ACB?k", ANY_V),
+  INSN(vwmulu_vx, "ACs?k", ANY_V),
+  INSN(vwmulsu_vv, "ACB?k", ANY_V),
+  INSN(vwmulsu_vx, "ACs?k", ANY_V),
+  INSN(vwmul_vv, "ACB?k", ANY_V),
+  INSN(vwmul_vx, "ACs?k", ANY_V),
+  INSN(vwmaccu_vv, "ABC?k", ANY_V),
+  INSN(vwmaccu_vx, "AsC?k", ANY_V),
+  INSN(vwmacc_vv, "ABC?k", ANY_V),
+  INSN(vwmacc_vx, "AsC?k", ANY_V),
+  INSN(vwmaccus_vx, "AsC?k", ANY_V),
+  INSN(vwmaccsu_vv, "ABC?k", ANY_V),
+  INSN(vwmaccsu_vx, "AsC?k", ANY_V),
+  INSN(vdot4a_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4a_vx, "ACs?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4au_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4au_vx, "ACs?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4asu_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4asu_vx, "ACs?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vdot4aus_vx, "ACs?k", ANY_V, ANY_XLEN, EXT_ZVDOT4A),
+  INSN(vqwbdotau_vv, "A[B]?k", ANY_V, ANY_XLEN, ZVQWBDOTA8I_OR_16I),
+  INSN(vqwbdotas_vv, "A[B]?k", ANY_V, ANY_XLEN, ZVQWBDOTA8I_OR_16I),
+  INSN(vfqwbdota_vv, "A[B]?k", ANY_V, ANY_XLEN, EXT_ZVFQWBDOTA8F),
+  INSN(vfqwbdota_alt_vv, "A[B]?k", ANY_V, ANY_XLEN, EXT_ZVFQWBDOTA8F),
+  INSN(vfwbdota_vv, "A[B]?k", ANY_V, ANY_XLEN, EXT_ZVFWBDOTA16BF),
+  INSN(vfbdota_vv, "A[B]?k", ANY_V, ANY_XLEN, EXT_ZVFBDOTA32F),
+  INSN(vqwdotau_vv, "ACB?k", ANY_V, ANY_XLEN, ZVQWDOTA8I_OR_16I),
+  INSN(vqwdotas_vv, "ACB?k", ANY_V, ANY_XLEN, ZVQWDOTA8I_OR_16I),
+  INSN(vfqwdota_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVFQWDOTA8F),
+  INSN(vfqwdota_alt_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVFQWDOTA8F),
+  INSN(vfwdota_vv, "ACB?k", ANY_V, ANY_XLEN, EXT_ZVFWDOTA16BF),
+  INSN(vfadd_vv, "ACB?k", ANY_V),
+  INSN(vfadd_vf, "ACS?k", ANY_V),
+  INSN(vfredusum_vs, "ACB?k", ANY_V),
+  INSN(vfsub_vv, "ACB?k", ANY_V),
+  INSN(vfsub_vf, "ACS?k", ANY_V),
+  INSN(vfredosum_vs, "ACB?k", ANY_V),
+  INSN(vfmin_vv, "ACB?k", ANY_V),
+  INSN(vfmin_vf, "ACS?k", ANY_V),
+  INSN(vfredmin_vs, "ACB?k", ANY_V),
+  INSN(vfmax_vv, "ACB?k", ANY_V),
+  INSN(vfmax_vf, "ACS?k", ANY_V),
+  INSN(vfredmax_vs, "ACB?k", ANY_V),
+  INSN(vfsgnj_vv, "ACB?k", ANY_V),
+  INSN(vfsgnj_vf, "ACS?k", ANY_V),
+  INSN(vfsgnjn_vv, "ACB?k", ANY_V),
+  INSN(vfsgnjn_vf, "ACS?k", ANY_V),
+  INSN(vfsgnjx_vv, "ACB?k", ANY_V),
+  INSN(vfsgnjx_vf, "ACS?k", ANY_V),
+  INSN(vfmv_f_s, "DC", ANY_V),
+  INSN(vfmv_s_f, "AS", ANY_V),
+  INSN(vfslide1up_vf, "ACS?k", ANY_V),
+  INSN(vfslide1down_vf, "ACS?k", ANY_V),
+  INSN(vfmerge_vfm, "ACSK", ANY_V),
+  INSN(vfmv_v_f, "AS", ANY_V),
+  INSN(vmfeq_vv, "ACB?k", ANY_V),
+  INSN(vmfeq_vf, "ACS?k", ANY_V),
+  INSN(vmfle_vv, "ACB?k", ANY_V),
+  INSN(vmfle_vf, "ACS?k", ANY_V),
+  INSN(vmflt_vv, "ACB?k", ANY_V),
+  INSN(vmflt_vf, "ACS?k", ANY_V),
+  INSN(vmfne_vv, "ACB?k", ANY_V),
+  INSN(vmfne_vf, "ACS?k", ANY_V),
+  INSN(vmfgt_vf, "ACS?k", ANY_V),
+  INSN(vmfge_vf, "ACS?k", ANY_V),
+  INSN(vfdiv_vv, "ACB?k", ANY_V),
+  INSN(vfdiv_vf, "ACS?k", ANY_V),
+  INSN(vfrdiv_vf, "ACS?k", ANY_V),
+  INSN(vfcvt_rtz_xu_f_v, "AC?k", ANY_V),
+  INSN(vfcvt_rtz_x_f_v, "AC?k", ANY_V),
+  INSN(vfcvt_xu_f_v, "AC?k", ANY_V),
+  INSN(vfcvt_x_f_v, "AC?k", ANY_V),
+  INSN(vfcvt_f_xu_v, "AC?k", ANY_V),
+  INSN(vfcvt_f_x_v, "AC?k", ANY_V),
+  INSN(vfwcvt_rtz_xu_f_v, "AC?k", ANY_V),
+  INSN(vfwcvt_rtz_x_f_v, "AC?k", ANY_V),
+  INSN(vfwcvt_xu_f_v, "AC?k", ANY_V),
+  INSN(vfwcvt_x_f_v, "AC?k", ANY_V),
+  INSN(vfwcvt_f_xu_v, "AC?k", ANY_V),
+  INSN(vfwcvt_f_x_v, "AC?k", ANY_V),
+  INSN(vfwcvt_f_f_v, "AC?k", ANY_V),
+  INSN(vfncvt_rtz_xu_f_w, "AC?k", ANY_V),
+  INSN(vfncvt_rtz_x_f_w, "AC?k", ANY_V),
+  INSN(vfncvt_xu_f_w, "AC?k", ANY_V),
+  INSN(vfncvt_x_f_w, "AC?k", ANY_V),
+  INSN(vfncvt_f_xu_w, "AC?k", ANY_V),
+  INSN(vfncvt_f_x_w, "AC?k", ANY_V),
+  INSN(vfncvt_f_f_w, "AC?k", ANY_V),
+  INSN(vfncvt_rod_f_f_w, "AC?k", ANY_V),
+  INSN(vfsqrt_v, "AC?k", ANY_V),
+  INSN(vfrsqrt7_v, "AC?k", ANY_V),
+  INSN(vfrec7_v, "AC?k", ANY_V),
+  INSN(vfclass_v, "AC?k", ANY_V),
+  INSN(vfmul_vv, "ACB?k", ANY_V),
+  INSN(vfmul_vf, "ACS?k", ANY_V),
+  INSN(vfrsub_vf, "ACS?k", ANY_V),
+  INSN(vfmadd_vv, "ABC?k", ANY_V),
+  INSN(vfmadd_vf, "ASC?k", ANY_V),
+  INSN(vfnmadd_vv, "ABC?k", ANY_V),
+  INSN(vfnmadd_vf, "ASC?k", ANY_V),
+  INSN(vfmsub_vv, "ABC?k", ANY_V),
+  INSN(vfmsub_vf, "ASC?k", ANY_V),
+  INSN(vfnmsub_vv, "ABC?k", ANY_V),
+  INSN(vfnmsub_vf, "ASC?k", ANY_V),
+  INSN(vfmacc_vv, "ABC?k", ANY_V),
+  INSN(vfmacc_vf, "ASC?k", ANY_V),
+  INSN(vfnmacc_vv, "ABC?k", ANY_V),
+  INSN(vfnmacc_vf, "ASC?k", ANY_V),
+  INSN(vfmsac_vv, "ABC?k", ANY_V),
+  INSN(vfmsac_vf, "ASC?k", ANY_V),
+  INSN(vfnmsac_vv, "ABC?k", ANY_V),
+  INSN(vfnmsac_vf, "ASC?k", ANY_V),
+  INSN(vfwadd_vv, "ACB?k", ANY_V),
+  INSN(vfwadd_vf, "ACS?k", ANY_V),
+  INSN(vfwredusum_vs, "ACB?k", ANY_V),
+  INSN(vfwsub_vv, "ACB?k", ANY_V),
+  INSN(vfwsub_vf, "ACS?k", ANY_V),
+  INSN(vfwredosum_vs, "ACB?k", ANY_V),
+  INSN(vfwadd_wv, "ACB?k", ANY_V),
+  INSN(vfwadd_wf, "ACS?k", ANY_V),
+  INSN(vfwsub_wv, "ACB?k", ANY_V),
+  INSN(vfwsub_wf, "ACS?k", ANY_V),
+  INSN(vfwmul_vv, "ACB?k", ANY_V),
+  INSN(vfwmul_vf, "ACS?k", ANY_V),
+  INSN(vfwmacc_vv, "ABC?k", ANY_V),
+  INSN(vfwmacc_vf, "ASC?k", ANY_V),
+  INSN(vfwnmacc_vv, "ABC?k", ANY_V),
+  INSN(vfwnmacc_vf, "ASC?k", ANY_V),
+  INSN(vfwmsac_vv, "ABC?k", ANY_V),
+  INSN(vfwmsac_vf, "ASC?k", ANY_V),
+  INSN(vfwnmsac_vv, "ABC?k", ANY_V),
+  INSN(vfwnmsac_vf, "ASC?k", ANY_V),
+  INSN(vfext_vf2, "AC?k", EXT_ZVFOFP4MIN),
+  INSN(vfncvt_f_f_q, "AC?k", EXT_ZVFOFP8MIN),
+  INSN(vfncvt_sat_f_f_q, "AC?k", EXT_ZVFOFP8MIN),
+  INSN(vfncvtbf16_sat_f_f_w, "AC?k", EXT_ZVFOFP8MIN),
+  INSN(vfncvtbf16_f_f_w, "AC?k", EXT_ZVFBFMIN),
+  INSN(vfwcvtbf16_f_f_v, "AC?k", EXT_ZVFBFMIN),
+  INSN(vfwmaccbf16_vv, "ABC?k", EXT_ZVFBFWMA),
+  INSN(vfwmaccbf16_vf, "ASC?k", EXT_ZVFBFWMA),
+  INSN(vabd_vv, "ACB?k", EXT_ZVABD),
+  INSN(vabd_vx, "ACs?k", EXT_ZVABD),
+  INSN(vabdu_vv, "ACB?k", EXT_ZVABD),
+  INSN(vabdu_vx, "ACs?k", EXT_ZVABD),
+  INSN(vwabda_vv, "ACB?k", EXT_ZVABD),
+  INSN(vwabda_vx, "ACs?k", EXT_ZVABD),
+  INSN(vwabdau_vv, "ACB?k", EXT_ZVABD),
+  INSN(vwabdau_vx, "ACs?k", EXT_ZVABD),
+  INSN(vzip_vv, "ACB?k", EXT_ZVZIP),
+  INSN(vunzipe_v, "AC?k", EXT_ZVZIP),
+  INSN(vunzipo_v, "AC?k", EXT_ZVZIP),
+  INSN(vpaire_vv, "ACB?k", EXT_ZVZIP),
+  INSN(vpairo_vv, "ACB?k", EXT_ZVZIP),
+  INSN(vandn_vv, "ACB?k", EXT_ZVKB),
+  INSN(vandn_vx, "ACs?k", EXT_ZVKB),
+  INSN(vbrev8_v, "AC?k", EXT_ZVKB),
+  INSN(vrev8_v, "AC?k", EXT_ZVKB),
+  INSN(vrol_vv, "ACB?k", EXT_ZVKB),
+  INSN(vrol_vx, "ACs?k", EXT_ZVKB),
+  INSN(vror_vv, "ACB?k", EXT_ZVKB),
+  INSN(vror_vx, "ACs?k", EXT_ZVKB),
+  INSN(vror_vi, "AC6?k", EXT_ZVKB),
+  INSN(vbrev_v, "AC?k", EXT_ZVBB),
+  INSN(vclz_v, "AC?k", EXT_ZVBB),
+  INSN(vctz_v, "AC?k", EXT_ZVBB),
+  INSN(vcpop_v, "AC?k", EXT_ZVBB),
+  INSN(vwsll_vv, "ACB?k", EXT_ZVBB),
+  INSN(vwsll_vx, "ACs?k", EXT_ZVBB),
+  INSN(vwsll_vi, "ACz?k", EXT_ZVBB),
+  INSN(vclmul_vv, "ACB?k", EXT_ZVBC),
+  INSN(vclmul_vx, "ACs?k", EXT_ZVBC),
+  INSN(vclmulh_vv, "ACB?k", EXT_ZVBC),
+  INSN(vclmulh_vx, "ACs?k", EXT_ZVBC),
+  INSN(vgmul_vv, "AC?k", EXT_ZVKG),
+  INSN(vghsh_vv, "ACB?k", EXT_ZVKG),
+  INSN(vaesdm_vv, "AC?k", EXT_ZVKNED),
+  INSN(vaesdm_vs, "AC?k", EXT_ZVKNED),
+  INSN(vaesdf_vv, "AC?k", EXT_ZVKNED),
+  INSN(vaesdf_vs, "AC?k", EXT_ZVKNED),
+  INSN(vaesem_vv, "AC?k", EXT_ZVKNED),
+  INSN(vaesem_vs, "AC?k", EXT_ZVKNED),
+  INSN(vaesef_vv, "AC?k", EXT_ZVKNED),
+  INSN(vaesef_vs, "AC?k", EXT_ZVKNED),
+  INSN(vaesz_vs, "AC?k", EXT_ZVKNED),
+  INSN(vaeskf1_vi, "ACz?k", EXT_ZVKNED),
+  INSN(vaeskf2_vi, "ACz?k", EXT_ZVKNED),
+  INSN(vsha2ms_vv, "ACB?k", ZVKNHA_OR_ZVKNHB),
+  INSN(vsha2ch_vv, "ACB?k", ZVKNHA_OR_ZVKNHB),
+  INSN(vsha2cl_vv, "ACB?k", ZVKNHA_OR_ZVKNHB),
+  INSN(vsm4k_vi, "ACz?k", EXT_ZVKSED),
+  INSN(vsm4r_vv, "AC?k", EXT_ZVKSED),
+  INSN(vsm4r_vs, "AC?k", EXT_ZVKSED),
+  INSN(vsm3c_vi, "ACz?k", EXT_ZVKSH),
+  INSN(vsm3me_vv, "ACB?k", EXT_ZVKSH),
+  // vl1re8..vl8re64 whole-register loads
+  {"vl1re8.v", MATCH_VL1RE8_V, MASK_VL1RE8_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl1re16.v", MATCH_VL1RE16_V, MASK_VL1RE16_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl1re32.v", MATCH_VL1RE32_V, MASK_VL1RE32_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl1re64.v", MATCH_VL1RE64_V, MASK_VL1RE64_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl2re8.v", MATCH_VL2RE8_V, MASK_VL2RE8_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl2re16.v", MATCH_VL2RE16_V, MASK_VL2RE16_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl2re32.v", MATCH_VL2RE32_V, MASK_VL2RE32_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl2re64.v", MATCH_VL2RE64_V, MASK_VL2RE64_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl4re8.v", MATCH_VL4RE8_V, MASK_VL4RE8_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl4re16.v", MATCH_VL4RE16_V, MASK_VL4RE16_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl4re32.v", MATCH_VL4RE32_V, MASK_VL4RE32_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl4re64.v", MATCH_VL4RE64_V, MASK_VL4RE64_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl8re8.v", MATCH_VL8RE8_V, MASK_VL8RE8_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl8re16.v", MATCH_VL8RE16_V, MASK_VL8RE16_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl8re32.v", MATCH_VL8RE32_V, MASK_VL8RE32_V | (0x7ul<<29), "A(?k", ANY_V},
+  {"vl8re64.v", MATCH_VL8RE64_V, MASK_VL8RE64_V | (0x7ul<<29), "A(?k", ANY_V},
+  // mew=1 whole-register loads (EEW 128..1024)
+  {"vl1re128.v", MATCH_VL1RE8_V | SEG(1) | EW128, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl1re256.v", MATCH_VL1RE8_V | SEG(1) | EW256, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl1re512.v", MATCH_VL1RE8_V | SEG(1) | EW512, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl1re1024.v", MATCH_VL1RE8_V | SEG(1) | EW1024, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl2re128.v", MATCH_VL1RE8_V | SEG(2) | EW128, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl2re256.v", MATCH_VL1RE8_V | SEG(2) | EW256, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl2re512.v", MATCH_VL1RE8_V | SEG(2) | EW512, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl2re1024.v", MATCH_VL1RE8_V | SEG(2) | EW1024, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl4re128.v", MATCH_VL1RE8_V | SEG(4) | EW128, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl4re256.v", MATCH_VL1RE8_V | SEG(4) | EW256, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl4re512.v", MATCH_VL1RE8_V | SEG(4) | EW512, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl4re1024.v", MATCH_VL1RE8_V | SEG(4) | EW1024, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl8re128.v", MATCH_VL1RE8_V | SEG(8) | EW128, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl8re256.v", MATCH_VL1RE8_V | SEG(8) | EW256, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl8re512.v", MATCH_VL1RE8_V | SEG(8) | EW512, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vl8re1024.v", MATCH_VL1RE8_V | SEG(8) | EW1024, MASK_VL1RE8_V | MASK_NF, "A(?k", ANY_V},
+
+  // VECTOR segment load/store (9 types × 8 element widths × 8 nf values)
+  {"vle8.v", MATCH_VLE8_V, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse8.v", MATCH_VSE8_V, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei8.v", MATCH_VLUXEI8_V, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei8.v", MATCH_VSUXEI8_V, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse8.v", MATCH_VLSE8_V, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse8.v", MATCH_VSSE8_V, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei8.v", MATCH_VLOXEI8_V, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei8.v", MATCH_VSOXEI8_V, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle8ff.v", MATCH_VLE8FF_V, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e8.v", MATCH_VLE8_V | SEG(2), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e8.v", MATCH_VSE8_V | SEG(2), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei8.v", MATCH_VLUXEI8_V | SEG(2), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei8.v", MATCH_VSUXEI8_V | SEG(2), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e8.v", MATCH_VLSE8_V | SEG(2), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e8.v", MATCH_VSSE8_V | SEG(2), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei8.v", MATCH_VLOXEI8_V | SEG(2), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei8.v", MATCH_VSOXEI8_V | SEG(2), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e8ff.v", MATCH_VLE8FF_V | SEG(2), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e8.v", MATCH_VLE8_V | SEG(3), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e8.v", MATCH_VSE8_V | SEG(3), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei8.v", MATCH_VLUXEI8_V | SEG(3), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei8.v", MATCH_VSUXEI8_V | SEG(3), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e8.v", MATCH_VLSE8_V | SEG(3), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e8.v", MATCH_VSSE8_V | SEG(3), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei8.v", MATCH_VLOXEI8_V | SEG(3), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei8.v", MATCH_VSOXEI8_V | SEG(3), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e8ff.v", MATCH_VLE8FF_V | SEG(3), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e8.v", MATCH_VLE8_V | SEG(4), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e8.v", MATCH_VSE8_V | SEG(4), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei8.v", MATCH_VLUXEI8_V | SEG(4), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei8.v", MATCH_VSUXEI8_V | SEG(4), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e8.v", MATCH_VLSE8_V | SEG(4), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e8.v", MATCH_VSSE8_V | SEG(4), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei8.v", MATCH_VLOXEI8_V | SEG(4), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei8.v", MATCH_VSOXEI8_V | SEG(4), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e8ff.v", MATCH_VLE8FF_V | SEG(4), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e8.v", MATCH_VLE8_V | SEG(5), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e8.v", MATCH_VSE8_V | SEG(5), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei8.v", MATCH_VLUXEI8_V | SEG(5), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei8.v", MATCH_VSUXEI8_V | SEG(5), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e8.v", MATCH_VLSE8_V | SEG(5), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e8.v", MATCH_VSSE8_V | SEG(5), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei8.v", MATCH_VLOXEI8_V | SEG(5), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei8.v", MATCH_VSOXEI8_V | SEG(5), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e8ff.v", MATCH_VLE8FF_V | SEG(5), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e8.v", MATCH_VLE8_V | SEG(6), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e8.v", MATCH_VSE8_V | SEG(6), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei8.v", MATCH_VLUXEI8_V | SEG(6), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei8.v", MATCH_VSUXEI8_V | SEG(6), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e8.v", MATCH_VLSE8_V | SEG(6), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e8.v", MATCH_VSSE8_V | SEG(6), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei8.v", MATCH_VLOXEI8_V | SEG(6), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei8.v", MATCH_VSOXEI8_V | SEG(6), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e8ff.v", MATCH_VLE8FF_V | SEG(6), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e8.v", MATCH_VLE8_V | SEG(7), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e8.v", MATCH_VSE8_V | SEG(7), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei8.v", MATCH_VLUXEI8_V | SEG(7), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei8.v", MATCH_VSUXEI8_V | SEG(7), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e8.v", MATCH_VLSE8_V | SEG(7), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e8.v", MATCH_VSSE8_V | SEG(7), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei8.v", MATCH_VLOXEI8_V | SEG(7), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei8.v", MATCH_VSOXEI8_V | SEG(7), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e8ff.v", MATCH_VLE8FF_V | SEG(7), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e8.v", MATCH_VLE8_V | SEG(8), MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e8.v", MATCH_VSE8_V | SEG(8), MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei8.v", MATCH_VLUXEI8_V | SEG(8), MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei8.v", MATCH_VSUXEI8_V | SEG(8), MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e8.v", MATCH_VLSE8_V | SEG(8), MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e8.v", MATCH_VSSE8_V | SEG(8), MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei8.v", MATCH_VLOXEI8_V | SEG(8), MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei8.v", MATCH_VSOXEI8_V | SEG(8), MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e8ff.v", MATCH_VLE8FF_V | SEG(8), MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle16.v", MATCH_VLE8_V | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse16.v", MATCH_VSE8_V | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei16.v", MATCH_VLUXEI8_V | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei16.v", MATCH_VSUXEI8_V | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse16.v", MATCH_VLSE8_V | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse16.v", MATCH_VSSE8_V | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei16.v", MATCH_VLOXEI8_V | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei16.v", MATCH_VSOXEI8_V | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle16ff.v", MATCH_VLE8FF_V | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e16.v", MATCH_VLE8_V | SEG(2) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e16.v", MATCH_VSE8_V | SEG(2) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei16.v", MATCH_VLUXEI8_V | SEG(2) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei16.v", MATCH_VSUXEI8_V | SEG(2) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e16.v", MATCH_VLSE8_V | SEG(2) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e16.v", MATCH_VSSE8_V | SEG(2) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei16.v", MATCH_VLOXEI8_V | SEG(2) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei16.v", MATCH_VSOXEI8_V | SEG(2) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e16ff.v", MATCH_VLE8FF_V | SEG(2) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e16.v", MATCH_VLE8_V | SEG(3) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e16.v", MATCH_VSE8_V | SEG(3) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei16.v", MATCH_VLUXEI8_V | SEG(3) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei16.v", MATCH_VSUXEI8_V | SEG(3) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e16.v", MATCH_VLSE8_V | SEG(3) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e16.v", MATCH_VSSE8_V | SEG(3) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei16.v", MATCH_VLOXEI8_V | SEG(3) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei16.v", MATCH_VSOXEI8_V | SEG(3) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e16ff.v", MATCH_VLE8FF_V | SEG(3) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e16.v", MATCH_VLE8_V | SEG(4) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e16.v", MATCH_VSE8_V | SEG(4) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei16.v", MATCH_VLUXEI8_V | SEG(4) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei16.v", MATCH_VSUXEI8_V | SEG(4) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e16.v", MATCH_VLSE8_V | SEG(4) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e16.v", MATCH_VSSE8_V | SEG(4) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei16.v", MATCH_VLOXEI8_V | SEG(4) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei16.v", MATCH_VSOXEI8_V | SEG(4) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e16ff.v", MATCH_VLE8FF_V | SEG(4) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e16.v", MATCH_VLE8_V | SEG(5) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e16.v", MATCH_VSE8_V | SEG(5) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei16.v", MATCH_VLUXEI8_V | SEG(5) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei16.v", MATCH_VSUXEI8_V | SEG(5) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e16.v", MATCH_VLSE8_V | SEG(5) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e16.v", MATCH_VSSE8_V | SEG(5) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei16.v", MATCH_VLOXEI8_V | SEG(5) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei16.v", MATCH_VSOXEI8_V | SEG(5) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e16ff.v", MATCH_VLE8FF_V | SEG(5) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e16.v", MATCH_VLE8_V | SEG(6) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e16.v", MATCH_VSE8_V | SEG(6) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei16.v", MATCH_VLUXEI8_V | SEG(6) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei16.v", MATCH_VSUXEI8_V | SEG(6) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e16.v", MATCH_VLSE8_V | SEG(6) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e16.v", MATCH_VSSE8_V | SEG(6) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei16.v", MATCH_VLOXEI8_V | SEG(6) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei16.v", MATCH_VSOXEI8_V | SEG(6) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e16ff.v", MATCH_VLE8FF_V | SEG(6) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e16.v", MATCH_VLE8_V | SEG(7) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e16.v", MATCH_VSE8_V | SEG(7) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei16.v", MATCH_VLUXEI8_V | SEG(7) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei16.v", MATCH_VSUXEI8_V | SEG(7) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e16.v", MATCH_VLSE8_V | SEG(7) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e16.v", MATCH_VSSE8_V | SEG(7) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei16.v", MATCH_VLOXEI8_V | SEG(7) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei16.v", MATCH_VSOXEI8_V | SEG(7) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e16ff.v", MATCH_VLE8FF_V | SEG(7) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e16.v", MATCH_VLE8_V | SEG(8) | EW16, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e16.v", MATCH_VSE8_V | SEG(8) | EW16, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei16.v", MATCH_VLUXEI8_V | SEG(8) | EW16, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei16.v", MATCH_VSUXEI8_V | SEG(8) | EW16, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e16.v", MATCH_VLSE8_V | SEG(8) | EW16, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e16.v", MATCH_VSSE8_V | SEG(8) | EW16, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei16.v", MATCH_VLOXEI8_V | SEG(8) | EW16, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei16.v", MATCH_VSOXEI8_V | SEG(8) | EW16, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e16ff.v", MATCH_VLE8FF_V | SEG(8) | EW16, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle32.v", MATCH_VLE8_V | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse32.v", MATCH_VSE8_V | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei32.v", MATCH_VLUXEI8_V | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei32.v", MATCH_VSUXEI8_V | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse32.v", MATCH_VLSE8_V | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse32.v", MATCH_VSSE8_V | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei32.v", MATCH_VLOXEI8_V | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei32.v", MATCH_VSOXEI8_V | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle32ff.v", MATCH_VLE8FF_V | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e32.v", MATCH_VLE8_V | SEG(2) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e32.v", MATCH_VSE8_V | SEG(2) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei32.v", MATCH_VLUXEI8_V | SEG(2) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei32.v", MATCH_VSUXEI8_V | SEG(2) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e32.v", MATCH_VLSE8_V | SEG(2) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e32.v", MATCH_VSSE8_V | SEG(2) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei32.v", MATCH_VLOXEI8_V | SEG(2) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei32.v", MATCH_VSOXEI8_V | SEG(2) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e32ff.v", MATCH_VLE8FF_V | SEG(2) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e32.v", MATCH_VLE8_V | SEG(3) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e32.v", MATCH_VSE8_V | SEG(3) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei32.v", MATCH_VLUXEI8_V | SEG(3) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei32.v", MATCH_VSUXEI8_V | SEG(3) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e32.v", MATCH_VLSE8_V | SEG(3) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e32.v", MATCH_VSSE8_V | SEG(3) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei32.v", MATCH_VLOXEI8_V | SEG(3) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei32.v", MATCH_VSOXEI8_V | SEG(3) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e32ff.v", MATCH_VLE8FF_V | SEG(3) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e32.v", MATCH_VLE8_V | SEG(4) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e32.v", MATCH_VSE8_V | SEG(4) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei32.v", MATCH_VLUXEI8_V | SEG(4) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei32.v", MATCH_VSUXEI8_V | SEG(4) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e32.v", MATCH_VLSE8_V | SEG(4) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e32.v", MATCH_VSSE8_V | SEG(4) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei32.v", MATCH_VLOXEI8_V | SEG(4) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei32.v", MATCH_VSOXEI8_V | SEG(4) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e32ff.v", MATCH_VLE8FF_V | SEG(4) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e32.v", MATCH_VLE8_V | SEG(5) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e32.v", MATCH_VSE8_V | SEG(5) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei32.v", MATCH_VLUXEI8_V | SEG(5) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei32.v", MATCH_VSUXEI8_V | SEG(5) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e32.v", MATCH_VLSE8_V | SEG(5) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e32.v", MATCH_VSSE8_V | SEG(5) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei32.v", MATCH_VLOXEI8_V | SEG(5) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei32.v", MATCH_VSOXEI8_V | SEG(5) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e32ff.v", MATCH_VLE8FF_V | SEG(5) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e32.v", MATCH_VLE8_V | SEG(6) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e32.v", MATCH_VSE8_V | SEG(6) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei32.v", MATCH_VLUXEI8_V | SEG(6) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei32.v", MATCH_VSUXEI8_V | SEG(6) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e32.v", MATCH_VLSE8_V | SEG(6) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e32.v", MATCH_VSSE8_V | SEG(6) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei32.v", MATCH_VLOXEI8_V | SEG(6) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei32.v", MATCH_VSOXEI8_V | SEG(6) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e32ff.v", MATCH_VLE8FF_V | SEG(6) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e32.v", MATCH_VLE8_V | SEG(7) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e32.v", MATCH_VSE8_V | SEG(7) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei32.v", MATCH_VLUXEI8_V | SEG(7) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei32.v", MATCH_VSUXEI8_V | SEG(7) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e32.v", MATCH_VLSE8_V | SEG(7) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e32.v", MATCH_VSSE8_V | SEG(7) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei32.v", MATCH_VLOXEI8_V | SEG(7) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei32.v", MATCH_VSOXEI8_V | SEG(7) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e32ff.v", MATCH_VLE8FF_V | SEG(7) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e32.v", MATCH_VLE8_V | SEG(8) | EW32, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e32.v", MATCH_VSE8_V | SEG(8) | EW32, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei32.v", MATCH_VLUXEI8_V | SEG(8) | EW32, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei32.v", MATCH_VSUXEI8_V | SEG(8) | EW32, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e32.v", MATCH_VLSE8_V | SEG(8) | EW32, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e32.v", MATCH_VSSE8_V | SEG(8) | EW32, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei32.v", MATCH_VLOXEI8_V | SEG(8) | EW32, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei32.v", MATCH_VSOXEI8_V | SEG(8) | EW32, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e32ff.v", MATCH_VLE8FF_V | SEG(8) | EW32, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle64.v", MATCH_VLE8_V | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse64.v", MATCH_VSE8_V | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei64.v", MATCH_VLUXEI8_V | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei64.v", MATCH_VSUXEI8_V | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse64.v", MATCH_VLSE8_V | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse64.v", MATCH_VSSE8_V | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei64.v", MATCH_VLOXEI8_V | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei64.v", MATCH_VSOXEI8_V | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle64ff.v", MATCH_VLE8FF_V | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e64.v", MATCH_VLE8_V | SEG(2) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e64.v", MATCH_VSE8_V | SEG(2) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei64.v", MATCH_VLUXEI8_V | SEG(2) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei64.v", MATCH_VSUXEI8_V | SEG(2) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e64.v", MATCH_VLSE8_V | SEG(2) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e64.v", MATCH_VSSE8_V | SEG(2) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei64.v", MATCH_VLOXEI8_V | SEG(2) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei64.v", MATCH_VSOXEI8_V | SEG(2) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e64ff.v", MATCH_VLE8FF_V | SEG(2) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e64.v", MATCH_VLE8_V | SEG(3) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e64.v", MATCH_VSE8_V | SEG(3) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei64.v", MATCH_VLUXEI8_V | SEG(3) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei64.v", MATCH_VSUXEI8_V | SEG(3) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e64.v", MATCH_VLSE8_V | SEG(3) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e64.v", MATCH_VSSE8_V | SEG(3) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei64.v", MATCH_VLOXEI8_V | SEG(3) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei64.v", MATCH_VSOXEI8_V | SEG(3) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e64ff.v", MATCH_VLE8FF_V | SEG(3) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e64.v", MATCH_VLE8_V | SEG(4) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e64.v", MATCH_VSE8_V | SEG(4) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei64.v", MATCH_VLUXEI8_V | SEG(4) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei64.v", MATCH_VSUXEI8_V | SEG(4) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e64.v", MATCH_VLSE8_V | SEG(4) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e64.v", MATCH_VSSE8_V | SEG(4) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei64.v", MATCH_VLOXEI8_V | SEG(4) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei64.v", MATCH_VSOXEI8_V | SEG(4) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e64ff.v", MATCH_VLE8FF_V | SEG(4) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e64.v", MATCH_VLE8_V | SEG(5) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e64.v", MATCH_VSE8_V | SEG(5) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei64.v", MATCH_VLUXEI8_V | SEG(5) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei64.v", MATCH_VSUXEI8_V | SEG(5) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e64.v", MATCH_VLSE8_V | SEG(5) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e64.v", MATCH_VSSE8_V | SEG(5) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei64.v", MATCH_VLOXEI8_V | SEG(5) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei64.v", MATCH_VSOXEI8_V | SEG(5) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e64ff.v", MATCH_VLE8FF_V | SEG(5) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e64.v", MATCH_VLE8_V | SEG(6) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e64.v", MATCH_VSE8_V | SEG(6) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei64.v", MATCH_VLUXEI8_V | SEG(6) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei64.v", MATCH_VSUXEI8_V | SEG(6) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e64.v", MATCH_VLSE8_V | SEG(6) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e64.v", MATCH_VSSE8_V | SEG(6) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei64.v", MATCH_VLOXEI8_V | SEG(6) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei64.v", MATCH_VSOXEI8_V | SEG(6) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e64ff.v", MATCH_VLE8FF_V | SEG(6) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e64.v", MATCH_VLE8_V | SEG(7) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e64.v", MATCH_VSE8_V | SEG(7) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei64.v", MATCH_VLUXEI8_V | SEG(7) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei64.v", MATCH_VSUXEI8_V | SEG(7) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e64.v", MATCH_VLSE8_V | SEG(7) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e64.v", MATCH_VSSE8_V | SEG(7) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei64.v", MATCH_VLOXEI8_V | SEG(7) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei64.v", MATCH_VSOXEI8_V | SEG(7) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e64ff.v", MATCH_VLE8FF_V | SEG(7) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e64.v", MATCH_VLE8_V | SEG(8) | EW64, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e64.v", MATCH_VSE8_V | SEG(8) | EW64, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei64.v", MATCH_VLUXEI8_V | SEG(8) | EW64, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei64.v", MATCH_VSUXEI8_V | SEG(8) | EW64, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e64.v", MATCH_VLSE8_V | SEG(8) | EW64, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e64.v", MATCH_VSSE8_V | SEG(8) | EW64, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei64.v", MATCH_VLOXEI8_V | SEG(8) | EW64, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei64.v", MATCH_VSOXEI8_V | SEG(8) | EW64, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e64ff.v", MATCH_VLE8FF_V | SEG(8) | EW64, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle128.v", MATCH_VLE8_V | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse128.v", MATCH_VSE8_V | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei128.v", MATCH_VLUXEI8_V | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei128.v", MATCH_VSUXEI8_V | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse128.v", MATCH_VLSE8_V | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse128.v", MATCH_VSSE8_V | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei128.v", MATCH_VLOXEI8_V | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei128.v", MATCH_VSOXEI8_V | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle128ff.v", MATCH_VLE8FF_V | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e128.v", MATCH_VLE8_V | SEG(2) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e128.v", MATCH_VSE8_V | SEG(2) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei128.v", MATCH_VLUXEI8_V | SEG(2) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei128.v", MATCH_VSUXEI8_V | SEG(2) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e128.v", MATCH_VLSE8_V | SEG(2) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e128.v", MATCH_VSSE8_V | SEG(2) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei128.v", MATCH_VLOXEI8_V | SEG(2) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei128.v", MATCH_VSOXEI8_V | SEG(2) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e128ff.v", MATCH_VLE8FF_V | SEG(2) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e128.v", MATCH_VLE8_V | SEG(3) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e128.v", MATCH_VSE8_V | SEG(3) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei128.v", MATCH_VLUXEI8_V | SEG(3) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei128.v", MATCH_VSUXEI8_V | SEG(3) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e128.v", MATCH_VLSE8_V | SEG(3) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e128.v", MATCH_VSSE8_V | SEG(3) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei128.v", MATCH_VLOXEI8_V | SEG(3) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei128.v", MATCH_VSOXEI8_V | SEG(3) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e128ff.v", MATCH_VLE8FF_V | SEG(3) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e128.v", MATCH_VLE8_V | SEG(4) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e128.v", MATCH_VSE8_V | SEG(4) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei128.v", MATCH_VLUXEI8_V | SEG(4) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei128.v", MATCH_VSUXEI8_V | SEG(4) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e128.v", MATCH_VLSE8_V | SEG(4) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e128.v", MATCH_VSSE8_V | SEG(4) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei128.v", MATCH_VLOXEI8_V | SEG(4) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei128.v", MATCH_VSOXEI8_V | SEG(4) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e128ff.v", MATCH_VLE8FF_V | SEG(4) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e128.v", MATCH_VLE8_V | SEG(5) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e128.v", MATCH_VSE8_V | SEG(5) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei128.v", MATCH_VLUXEI8_V | SEG(5) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei128.v", MATCH_VSUXEI8_V | SEG(5) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e128.v", MATCH_VLSE8_V | SEG(5) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e128.v", MATCH_VSSE8_V | SEG(5) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei128.v", MATCH_VLOXEI8_V | SEG(5) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei128.v", MATCH_VSOXEI8_V | SEG(5) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e128ff.v", MATCH_VLE8FF_V | SEG(5) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e128.v", MATCH_VLE8_V | SEG(6) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e128.v", MATCH_VSE8_V | SEG(6) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei128.v", MATCH_VLUXEI8_V | SEG(6) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei128.v", MATCH_VSUXEI8_V | SEG(6) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e128.v", MATCH_VLSE8_V | SEG(6) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e128.v", MATCH_VSSE8_V | SEG(6) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei128.v", MATCH_VLOXEI8_V | SEG(6) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei128.v", MATCH_VSOXEI8_V | SEG(6) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e128ff.v", MATCH_VLE8FF_V | SEG(6) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e128.v", MATCH_VLE8_V | SEG(7) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e128.v", MATCH_VSE8_V | SEG(7) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei128.v", MATCH_VLUXEI8_V | SEG(7) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei128.v", MATCH_VSUXEI8_V | SEG(7) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e128.v", MATCH_VLSE8_V | SEG(7) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e128.v", MATCH_VSSE8_V | SEG(7) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei128.v", MATCH_VLOXEI8_V | SEG(7) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei128.v", MATCH_VSOXEI8_V | SEG(7) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e128ff.v", MATCH_VLE8FF_V | SEG(7) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e128.v", MATCH_VLE8_V | SEG(8) | EW128, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e128.v", MATCH_VSE8_V | SEG(8) | EW128, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei128.v", MATCH_VLUXEI8_V | SEG(8) | EW128, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei128.v", MATCH_VSUXEI8_V | SEG(8) | EW128, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e128.v", MATCH_VLSE8_V | SEG(8) | EW128, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e128.v", MATCH_VSSE8_V | SEG(8) | EW128, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei128.v", MATCH_VLOXEI8_V | SEG(8) | EW128, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei128.v", MATCH_VSOXEI8_V | SEG(8) | EW128, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e128ff.v", MATCH_VLE8FF_V | SEG(8) | EW128, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle256.v", MATCH_VLE8_V | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse256.v", MATCH_VSE8_V | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei256.v", MATCH_VLUXEI8_V | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei256.v", MATCH_VSUXEI8_V | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse256.v", MATCH_VLSE8_V | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse256.v", MATCH_VSSE8_V | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei256.v", MATCH_VLOXEI8_V | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei256.v", MATCH_VSOXEI8_V | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle256ff.v", MATCH_VLE8FF_V | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e256.v", MATCH_VLE8_V | SEG(2) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e256.v", MATCH_VSE8_V | SEG(2) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei256.v", MATCH_VLUXEI8_V | SEG(2) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei256.v", MATCH_VSUXEI8_V | SEG(2) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e256.v", MATCH_VLSE8_V | SEG(2) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e256.v", MATCH_VSSE8_V | SEG(2) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei256.v", MATCH_VLOXEI8_V | SEG(2) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei256.v", MATCH_VSOXEI8_V | SEG(2) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e256ff.v", MATCH_VLE8FF_V | SEG(2) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e256.v", MATCH_VLE8_V | SEG(3) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e256.v", MATCH_VSE8_V | SEG(3) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei256.v", MATCH_VLUXEI8_V | SEG(3) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei256.v", MATCH_VSUXEI8_V | SEG(3) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e256.v", MATCH_VLSE8_V | SEG(3) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e256.v", MATCH_VSSE8_V | SEG(3) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei256.v", MATCH_VLOXEI8_V | SEG(3) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei256.v", MATCH_VSOXEI8_V | SEG(3) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e256ff.v", MATCH_VLE8FF_V | SEG(3) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e256.v", MATCH_VLE8_V | SEG(4) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e256.v", MATCH_VSE8_V | SEG(4) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei256.v", MATCH_VLUXEI8_V | SEG(4) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei256.v", MATCH_VSUXEI8_V | SEG(4) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e256.v", MATCH_VLSE8_V | SEG(4) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e256.v", MATCH_VSSE8_V | SEG(4) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei256.v", MATCH_VLOXEI8_V | SEG(4) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei256.v", MATCH_VSOXEI8_V | SEG(4) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e256ff.v", MATCH_VLE8FF_V | SEG(4) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e256.v", MATCH_VLE8_V | SEG(5) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e256.v", MATCH_VSE8_V | SEG(5) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei256.v", MATCH_VLUXEI8_V | SEG(5) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei256.v", MATCH_VSUXEI8_V | SEG(5) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e256.v", MATCH_VLSE8_V | SEG(5) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e256.v", MATCH_VSSE8_V | SEG(5) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei256.v", MATCH_VLOXEI8_V | SEG(5) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei256.v", MATCH_VSOXEI8_V | SEG(5) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e256ff.v", MATCH_VLE8FF_V | SEG(5) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e256.v", MATCH_VLE8_V | SEG(6) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e256.v", MATCH_VSE8_V | SEG(6) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei256.v", MATCH_VLUXEI8_V | SEG(6) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei256.v", MATCH_VSUXEI8_V | SEG(6) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e256.v", MATCH_VLSE8_V | SEG(6) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e256.v", MATCH_VSSE8_V | SEG(6) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei256.v", MATCH_VLOXEI8_V | SEG(6) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei256.v", MATCH_VSOXEI8_V | SEG(6) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e256ff.v", MATCH_VLE8FF_V | SEG(6) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e256.v", MATCH_VLE8_V | SEG(7) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e256.v", MATCH_VSE8_V | SEG(7) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei256.v", MATCH_VLUXEI8_V | SEG(7) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei256.v", MATCH_VSUXEI8_V | SEG(7) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e256.v", MATCH_VLSE8_V | SEG(7) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e256.v", MATCH_VSSE8_V | SEG(7) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei256.v", MATCH_VLOXEI8_V | SEG(7) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei256.v", MATCH_VSOXEI8_V | SEG(7) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e256ff.v", MATCH_VLE8FF_V | SEG(7) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e256.v", MATCH_VLE8_V | SEG(8) | EW256, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e256.v", MATCH_VSE8_V | SEG(8) | EW256, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei256.v", MATCH_VLUXEI8_V | SEG(8) | EW256, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei256.v", MATCH_VSUXEI8_V | SEG(8) | EW256, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e256.v", MATCH_VLSE8_V | SEG(8) | EW256, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e256.v", MATCH_VSSE8_V | SEG(8) | EW256, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei256.v", MATCH_VLOXEI8_V | SEG(8) | EW256, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei256.v", MATCH_VSOXEI8_V | SEG(8) | EW256, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e256ff.v", MATCH_VLE8FF_V | SEG(8) | EW256, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle512.v", MATCH_VLE8_V | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse512.v", MATCH_VSE8_V | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei512.v", MATCH_VLUXEI8_V | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei512.v", MATCH_VSUXEI8_V | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse512.v", MATCH_VLSE8_V | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse512.v", MATCH_VSSE8_V | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei512.v", MATCH_VLOXEI8_V | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei512.v", MATCH_VSOXEI8_V | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle512ff.v", MATCH_VLE8FF_V | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e512.v", MATCH_VLE8_V | SEG(2) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e512.v", MATCH_VSE8_V | SEG(2) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei512.v", MATCH_VLUXEI8_V | SEG(2) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei512.v", MATCH_VSUXEI8_V | SEG(2) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e512.v", MATCH_VLSE8_V | SEG(2) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e512.v", MATCH_VSSE8_V | SEG(2) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei512.v", MATCH_VLOXEI8_V | SEG(2) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei512.v", MATCH_VSOXEI8_V | SEG(2) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e512ff.v", MATCH_VLE8FF_V | SEG(2) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e512.v", MATCH_VLE8_V | SEG(3) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e512.v", MATCH_VSE8_V | SEG(3) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei512.v", MATCH_VLUXEI8_V | SEG(3) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei512.v", MATCH_VSUXEI8_V | SEG(3) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e512.v", MATCH_VLSE8_V | SEG(3) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e512.v", MATCH_VSSE8_V | SEG(3) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei512.v", MATCH_VLOXEI8_V | SEG(3) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei512.v", MATCH_VSOXEI8_V | SEG(3) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e512ff.v", MATCH_VLE8FF_V | SEG(3) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e512.v", MATCH_VLE8_V | SEG(4) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e512.v", MATCH_VSE8_V | SEG(4) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei512.v", MATCH_VLUXEI8_V | SEG(4) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei512.v", MATCH_VSUXEI8_V | SEG(4) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e512.v", MATCH_VLSE8_V | SEG(4) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e512.v", MATCH_VSSE8_V | SEG(4) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei512.v", MATCH_VLOXEI8_V | SEG(4) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei512.v", MATCH_VSOXEI8_V | SEG(4) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e512ff.v", MATCH_VLE8FF_V | SEG(4) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e512.v", MATCH_VLE8_V | SEG(5) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e512.v", MATCH_VSE8_V | SEG(5) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei512.v", MATCH_VLUXEI8_V | SEG(5) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei512.v", MATCH_VSUXEI8_V | SEG(5) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e512.v", MATCH_VLSE8_V | SEG(5) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e512.v", MATCH_VSSE8_V | SEG(5) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei512.v", MATCH_VLOXEI8_V | SEG(5) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei512.v", MATCH_VSOXEI8_V | SEG(5) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e512ff.v", MATCH_VLE8FF_V | SEG(5) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e512.v", MATCH_VLE8_V | SEG(6) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e512.v", MATCH_VSE8_V | SEG(6) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei512.v", MATCH_VLUXEI8_V | SEG(6) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei512.v", MATCH_VSUXEI8_V | SEG(6) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e512.v", MATCH_VLSE8_V | SEG(6) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e512.v", MATCH_VSSE8_V | SEG(6) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei512.v", MATCH_VLOXEI8_V | SEG(6) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei512.v", MATCH_VSOXEI8_V | SEG(6) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e512ff.v", MATCH_VLE8FF_V | SEG(6) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e512.v", MATCH_VLE8_V | SEG(7) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e512.v", MATCH_VSE8_V | SEG(7) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei512.v", MATCH_VLUXEI8_V | SEG(7) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei512.v", MATCH_VSUXEI8_V | SEG(7) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e512.v", MATCH_VLSE8_V | SEG(7) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e512.v", MATCH_VSSE8_V | SEG(7) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei512.v", MATCH_VLOXEI8_V | SEG(7) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei512.v", MATCH_VSOXEI8_V | SEG(7) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e512ff.v", MATCH_VLE8FF_V | SEG(7) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e512.v", MATCH_VLE8_V | SEG(8) | EW512, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e512.v", MATCH_VSE8_V | SEG(8) | EW512, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei512.v", MATCH_VLUXEI8_V | SEG(8) | EW512, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei512.v", MATCH_VSUXEI8_V | SEG(8) | EW512, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e512.v", MATCH_VLSE8_V | SEG(8) | EW512, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e512.v", MATCH_VSSE8_V | SEG(8) | EW512, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei512.v", MATCH_VLOXEI8_V | SEG(8) | EW512, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei512.v", MATCH_VSOXEI8_V | SEG(8) | EW512, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e512ff.v", MATCH_VLE8FF_V | SEG(8) | EW512, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vle1024.v", MATCH_VLE8_V | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vse1024.v", MATCH_VSE8_V | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxei1024.v", MATCH_VLUXEI8_V | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxei1024.v", MATCH_VSUXEI8_V | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlse1024.v", MATCH_VLSE8_V | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vsse1024.v", MATCH_VSSE8_V | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxei1024.v", MATCH_VLOXEI8_V | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxei1024.v", MATCH_VSOXEI8_V | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vle1024ff.v", MATCH_VLE8FF_V | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg2e1024.v", MATCH_VLE8_V | SEG(2) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg2e1024.v", MATCH_VSE8_V | SEG(2) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg2ei1024.v", MATCH_VLUXEI8_V | SEG(2) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg2ei1024.v", MATCH_VSUXEI8_V | SEG(2) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg2e1024.v", MATCH_VLSE8_V | SEG(2) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg2e1024.v", MATCH_VSSE8_V | SEG(2) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg2ei1024.v", MATCH_VLOXEI8_V | SEG(2) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg2ei1024.v", MATCH_VSOXEI8_V | SEG(2) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg2e1024ff.v", MATCH_VLE8FF_V | SEG(2) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg3e1024.v", MATCH_VLE8_V | SEG(3) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg3e1024.v", MATCH_VSE8_V | SEG(3) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg3ei1024.v", MATCH_VLUXEI8_V | SEG(3) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg3ei1024.v", MATCH_VSUXEI8_V | SEG(3) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg3e1024.v", MATCH_VLSE8_V | SEG(3) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg3e1024.v", MATCH_VSSE8_V | SEG(3) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg3ei1024.v", MATCH_VLOXEI8_V | SEG(3) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg3ei1024.v", MATCH_VSOXEI8_V | SEG(3) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg3e1024ff.v", MATCH_VLE8FF_V | SEG(3) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg4e1024.v", MATCH_VLE8_V | SEG(4) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg4e1024.v", MATCH_VSE8_V | SEG(4) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg4ei1024.v", MATCH_VLUXEI8_V | SEG(4) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg4ei1024.v", MATCH_VSUXEI8_V | SEG(4) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg4e1024.v", MATCH_VLSE8_V | SEG(4) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg4e1024.v", MATCH_VSSE8_V | SEG(4) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg4ei1024.v", MATCH_VLOXEI8_V | SEG(4) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg4ei1024.v", MATCH_VSOXEI8_V | SEG(4) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg4e1024ff.v", MATCH_VLE8FF_V | SEG(4) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg5e1024.v", MATCH_VLE8_V | SEG(5) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg5e1024.v", MATCH_VSE8_V | SEG(5) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg5ei1024.v", MATCH_VLUXEI8_V | SEG(5) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg5ei1024.v", MATCH_VSUXEI8_V | SEG(5) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg5e1024.v", MATCH_VLSE8_V | SEG(5) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg5e1024.v", MATCH_VSSE8_V | SEG(5) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg5ei1024.v", MATCH_VLOXEI8_V | SEG(5) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg5ei1024.v", MATCH_VSOXEI8_V | SEG(5) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg5e1024ff.v", MATCH_VLE8FF_V | SEG(5) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg6e1024.v", MATCH_VLE8_V | SEG(6) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg6e1024.v", MATCH_VSE8_V | SEG(6) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg6ei1024.v", MATCH_VLUXEI8_V | SEG(6) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg6ei1024.v", MATCH_VSUXEI8_V | SEG(6) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg6e1024.v", MATCH_VLSE8_V | SEG(6) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg6e1024.v", MATCH_VSSE8_V | SEG(6) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg6ei1024.v", MATCH_VLOXEI8_V | SEG(6) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg6ei1024.v", MATCH_VSOXEI8_V | SEG(6) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg6e1024ff.v", MATCH_VLE8FF_V | SEG(6) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg7e1024.v", MATCH_VLE8_V | SEG(7) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg7e1024.v", MATCH_VSE8_V | SEG(7) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg7ei1024.v", MATCH_VLUXEI8_V | SEG(7) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg7ei1024.v", MATCH_VSUXEI8_V | SEG(7) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg7e1024.v", MATCH_VLSE8_V | SEG(7) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg7e1024.v", MATCH_VSSE8_V | SEG(7) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg7ei1024.v", MATCH_VLOXEI8_V | SEG(7) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg7ei1024.v", MATCH_VSOXEI8_V | SEG(7) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg7e1024ff.v", MATCH_VLE8FF_V | SEG(7) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+  {"vlseg8e1024.v", MATCH_VLE8_V | SEG(8) | EW1024, MASK_VLE8_V | MASK_NF, "A(?k", ANY_V},
+  {"vsseg8e1024.v", MATCH_VSE8_V | SEG(8) | EW1024, MASK_VSE8_V | MASK_NF, "G(?k", ANY_V},
+  {"vluxseg8ei1024.v", MATCH_VLUXEI8_V | SEG(8) | EW1024, MASK_VLUXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsuxseg8ei1024.v", MATCH_VSUXEI8_V | SEG(8) | EW1024, MASK_VSUXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlsseg8e1024.v", MATCH_VLSE8_V | SEG(8) | EW1024, MASK_VLSE8_V | MASK_NF, "A(t?k", ANY_V},
+  {"vssseg8e1024.v", MATCH_VSSE8_V | SEG(8) | EW1024, MASK_VSSE8_V | MASK_NF, "G(t?k", ANY_V},
+  {"vloxseg8ei1024.v", MATCH_VLOXEI8_V | SEG(8) | EW1024, MASK_VLOXEI8_V | MASK_NF, "A(C?k", ANY_V},
+  {"vsoxseg8ei1024.v", MATCH_VSOXEI8_V | SEG(8) | EW1024, MASK_VSOXEI8_V | MASK_NF, "G(C?k", ANY_V},
+  {"vlseg8e1024ff.v", MATCH_VLE8FF_V | SEG(8) | EW1024, MASK_VLE8FF_V | MASK_NF, "A(?k", ANY_V},
+
+  // zcmop_insns
+  INSN(c_mop_1, "", EXT_ZCMOP, ANY_XLEN, NO_ZICFISS),
+  INSN(c_mop_3, "", EXT_ZCMOP),
+  INSN(c_mop_5, "", EXT_ZCMOP, ANY_XLEN, NO_ZICFISS),
+  INSN(c_mop_7, "", EXT_ZCMOP),
+  INSN(c_mop_9, "", EXT_ZCMOP),
+  INSN(c_mop_11, "", EXT_ZCMOP),
+  INSN(c_mop_13, "", EXT_ZCMOP),
+  INSN(c_mop_15, "", EXT_ZCMOP),
+  // scalar crypto: aes64ks1i, aes32 variants
+  INSN(aes64ks1i, "ds+", ZKND_OR_ZKNE, RV64),
+  INSN(aes32dsi, "dst-", EXT_ZKND, RV32),
+  INSN(aes32dsmi, "dst-", EXT_ZKND, RV32),
+  INSN(aes32esi, "dst-", EXT_ZKNE, RV32),
+  INSN(aes32esmi, "dst-", EXT_ZKNE, RV32),
+};
+#undef INSN
+
+// Zfinx: FP instructions take integer registers instead. Loads, stores and
+// FP-specific operands (rm, fli) are unaffected.
+static const char *zfinx_fmt(const char *fmt)
+{
+  static const struct { const char *f, *x; } map[] = {
+    {"DST", "dst"}, {"DS", "ds"}, {"DSTR", "dstr"},
+    {"dS", "ds"}, {"dST", "dst"}, {"Ds", "ds"},
+  };
+  for (const auto& m : map)
+    if (strcmp(fmt, m.f) == 0)
+      return m.x;
+  return fmt;
+}
+
+void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
+{
+  const bool zfinx = isa->extension_enabled(EXT_ZFINX);
+  // On RV32 a shift amount is 5 bits, so its MSB (bit 25, or bit 12 for RVC)
+  // is reserved. The non-strict pass keeps accepting the XLEN=64 encodings.
+  const bool rv32_shamt = strict && isa->get_max_xlen() != 64;
+
+  // Flat table iteration (like binutils riscv_opcodes[])
+  for (const auto& op : all_insns) {
+    if (!op.enabled(isa, strict))
+      continue;
+    uint32_t mask = op.mask;
+    if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
+    if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
+    add_insn(new disasm_insn_t(op.name, op.match, mask, parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt)));
   }
 }
-
-static void NOINLINE add_zilx_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  // Zilx assembly syntax: mnemonic rd, (rs2), rs1  (rs2 is base, rs1 is index)
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &base_rs2_address, &xrs1}));
-}
-
-static void NOINLINE add_xst_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrs2, &base_only_address}));
-}
-
-static void NOINLINE add_btype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrs1, &xrs2, &branch_target}));
-}
-
-static void NOINLINE add_bimmtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrs1, &b_imm5, &branch_target}));
-}
-
-static void NOINLINE add_b1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  const uint32_t mask_rs2 = 0x1fUL << 20;
-  d->add_insn(new disasm_insn_t(name, match, mask | mask_rs2, {&xrs1, &branch_target}));
-}
-
-static void NOINLINE add_frtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &frs1, &frs2}));
-}
-
-static void NOINLINE add_fr1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask);
-static void NOINLINE add_fr3type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask);
-
-static void NOINLINE add_f_or_x_rtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_rtype_insn(d, name, match, mask);
-  else add_frtype_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_f_or_x_r1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_r1type_insn(d, name, match, mask);
-  else add_fr1type_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_f_or_x_r3type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_r3type_insn(d, name, match, mask);
-  else add_fr3type_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_fr1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &frs1}));
-}
-
-static void NOINLINE add_fr3type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &frs1, &frs2, &frs3}));
-}
-
-static void NOINLINE add_fxtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &frs1}));
-}
-
-static void NOINLINE add_f_or_x_fxtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_r1type_insn(d, name, match, mask);
-  else add_fxtype_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_xftype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &xrs1}));
-}
-
-static void NOINLINE add_f_or_x_xftype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_r1type_insn(d, name, match, mask);
-  else add_xftype_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_xf2type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &xrs1, &xrs2}));
-}
-
-static void NOINLINE add_fx2type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &frs1, &frs2}));
-}
-
-static void NOINLINE add_f_or_x_fx2type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_rtype_insn(d, name, match, mask);
-  else add_fx2type_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_fxrtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrd, &frs1, &rm}));
-}
-
-static void NOINLINE add_flitype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &fli_imm}));
-}
-
-static void NOINLINE add_sfence_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&xrs1, &xrs2}));
-}
-
-static void NOINLINE add_vector_v_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, opt, &vm}));
-}
-
-static void NOINLINE add_vector_vv_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &vs1, opt, &vm}));
-}
-
-static void NOINLINE add_vector_bdota_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &bdota_vs2, &vs1, &bdota_ci, opt, &vm}));
-}
-
-static void NOINLINE add_vector_multiplyadd_vv_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs1, &vs2, opt, &vm}));
-}
-
-static void NOINLINE add_vector_vx_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &xrs1, opt, &vm}));
-}
-
-static void NOINLINE add_vector_multiplyadd_vx_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &xrs1, &vs2, opt, &vm}));
-}
-
-static void NOINLINE add_vector_vf_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &frs1, opt, &vm}));
-}
-
-static void NOINLINE add_vector_multiplyadd_vf_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &frs1, &vs2, opt, &vm}));
-}
-
-static void NOINLINE add_vector_vi_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &v_simm5, opt, &vm}));
-}
-
-static void NOINLINE add_vector_viu_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &zimm5, opt, &vm}));
-}
-
-static void NOINLINE add_vector_viu_z6_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &v_zimm6, opt, &vm}));
-}
-
-static void NOINLINE add_vector_vvm_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &vs1, &v0}));
-}
-
-static void NOINLINE add_vector_vxm_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &xrs1, &v0}));
-}
-
-static void NOINLINE add_vector_vim_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&vd, &vs2, &v_simm5, &v0}));
-}
-
-static void NOINLINE add_unknown_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  std::string s = name;
-  s += " (args unknown)";
-
-  d->add_insn(new disasm_insn_t(s.c_str(), match, mask, {}));
-}
-
 
 static void NOINLINE add_unknown_insns(disassembler_t* d)
 {
   // provide a default disassembly for all instructions as a fallback
-  #define DECLARE_INSN(code, match, mask) \
-   add_unknown_insn(d, #code, match, mask);
-  #include "encoding.h"
-  #undef DECLARE_INSN
-}
-
-#define ext_enabled_strict(x) (isa->extension_enabled(x))
-#define ext_enabled(x) (ext_enabled_strict(x) || !strict)
-#define xlen_eq(x) (xlen_eq_strict(x) || !strict)
-#define xlen_eq_strict(x) (isa->get_max_xlen() == (x))
-
-void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
-{
-  const uint32_t mask_rd = 0x1fUL << 7;
-  const uint32_t match_rd_ra = 1UL << 7;
-  const uint32_t mask_rs1 = 0x1fUL << 15;
-  const uint32_t match_rs1_ra = 1UL << 15;
-  const uint32_t mask_rs2 = 0x1fUL << 20;
-  const uint32_t mask_imm = 0xfffUL << 20;
-  const uint32_t imm_shift = 20;
-  const uint32_t mask_rvc_rs2 = 0x1fUL << 2;
-  const uint32_t mask_rvc_imm = mask_rvc_rs2 | 0x1000UL;
-  const uint32_t mask_nf = 0x7Ul << 29;
-  const uint32_t mask_wd = 0x1Ul << 26;
-  const uint32_t mask_vm = 0x1Ul << 25;
-  const uint32_t mask_vldst = 0x7Ul << 12 | 0x1UL << 28;
-  const uint32_t mask_amoop = 0x1fUl << 27;
-  const uint32_t mask_width = 0x7Ul << 12;
-  const uint32_t mask_shamt_msb = 0x1Ul << 25;
-  const uint32_t mask_rvc_shamt_msb = 0x1Ul << 12;
-
-  #define DECLARE_INSN(code, match, mask) \
-   const uint32_t match_##code = match; \
-   const uint32_t mask_##code = mask;
-  #include "encoding.h"
-  #undef DECLARE_INSN
-
-  // explicit per-instruction disassembly
-  #define DISASM_INSN(name, code, extra, ...) \
-    add_insn(new disasm_insn_t(name, match_##code, mask_##code | (extra), __VA_ARGS__));
-  #define DEFINE_NOARG(code) add_noarg_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_RTYPE(code) add_rtype_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_R1TYPE(code) add_r1type_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_R3TYPE(code) add_r3type_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE(code) add_itype_insn(this, #code, match_##code, mask_##code);
-  // A shift-immediate instruction with a 5-bit shift amount, where instruction
-  // bit 25 is reserved. This is the *w instructions, which always shift a
-  // 32-bit value, and on RV32 every shift-immediate instruction.
-  #define DEFINE_ITYPE_SHIFTW(code) add_itype_shift_insn(this, #code, match_##code, mask_##code | mask_shamt_msb);
-  // A shift-immediate instruction whose shift amount is XLEN wide.
-  #define DEFINE_ITYPE_SHIFT(code) if (xlen_eq(64)) { add_itype_shift_insn(this, #code, match_##code, mask_##code); } else { DEFINE_ITYPE_SHIFTW(code) }
-  // RV32 P-extension register pair macros
-  #define DEFINE_RTYPE_RDP(code) add_rtype_rdp_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_R1TYPE_RDP(code) add_r1type_rdp_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_RDP(code) add_itype_rdp_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_SHIFT_RDP(code) add_itype_shift_rdp_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_RTYPE_RS1P(code) add_rtype_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_RS1P(code) add_itype_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_SHIFT_RS1P(code) add_itype_shift_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_RTYPE_RDP_RS1P(code) add_rtype_rdp_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_R1TYPE_RDP_RS1P(code) add_r1type_rdp_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_RDP_RS1P(code) add_itype_rdp_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ITYPE_SHIFT_RDP_RS1P(code) add_itype_shift_rdp_rs1p_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_RTYPE_PAIR(code) add_rtype_pair_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_I0TYPE(name, code) DISASM_INSN(name, code, mask_rs1, {&xrd, &imm})
-  #define DEFINE_I1TYPE(name, code) DISASM_INSN(name, code, mask_imm, {&xrd, &xrs1})
-  #define DEFINE_I2TYPE(name, code) DISASM_INSN(name, code, mask_rd | mask_imm, {&xrs1})
-  #define DEFINE_PREFETCH(code) DISASM_INSN(#code, code, 0, {&store_address})
-  #define DEFINE_LTYPE(code) DISASM_INSN(#code, code, 0, {&xrd, &bigimm})
-  #define DEFINE_BTYPE(code) add_btype_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_BIMMTYPE(code) add_bimmtype_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_B1TYPE(name, code) add_b1type_insn(this, name, match_##code, mask_##code);
-  #define DEFINE_XLOAD(code) add_xload_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_XSTORE(code) add_xstore_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_XAMO(code) add_xamo_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_XLOAD_BASE(code) add_xlr_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_LR_AQRL(code) add_xlr_aqrl_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_XSTORE_BASE(code) add_xst_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_ZILX(code) add_zilx_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_FLOAD(code) add_fload_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_FSTORE(code) add_fstore_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_FRTYPE(code) add_f_or_x_rtype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FR1TYPE(code) add_f_or_x_r1type_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FR3TYPE(code) add_f_or_x_r3type_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FXTYPE(code) add_f_or_x_fxtype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FX2TYPE(code) add_f_or_x_fx2type_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FXRTYPE(code) add_fxrtype_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_FLITYPE(code) add_flitype_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_XFTYPE(code) add_f_or_x_xftype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_XF2TYPE(code) add_xf2type_insn(this, #code, match_##code, mask_##code);
-  #define DEFINE_SFENCE_TYPE(code) add_sfence_insn(this, #code, match_##code, mask_##code);
-
-  add_insn(new disasm_insn_t("unimp", match_csrrw|(CSR_CYCLE<<20), 0xffffffff, {}));
-  add_insn(new disasm_insn_t("c.unimp", 0, 0xffff, {}));
-
-  // Following are HINTs, so they must precede their corresponding base-ISA
-  // instructions.  We do not condition them on Zicbop/Zihintpause because,
-  // definitionally, all implementations provide them.
-  DEFINE_PREFETCH(prefetch_r);
-  DEFINE_PREFETCH(prefetch_w);
-  DEFINE_PREFETCH(prefetch_i);
-  DEFINE_NOARG(pause);
-
-  DEFINE_XLOAD(lb)
-  DEFINE_XLOAD(lbu)
-  DEFINE_XLOAD(lh)
-  DEFINE_XLOAD(lhu)
-  DEFINE_XLOAD(lw)
-
-  DEFINE_XSTORE(sb)
-  DEFINE_XSTORE(sh)
-  DEFINE_XSTORE(sw)
-
-  if (xlen_eq(64)) {
-    DEFINE_XLOAD(lwu)
-    DEFINE_XLOAD(ld)
-
-    DEFINE_XSTORE(sd)
-  }
-
-  if (ext_enabled(EXT_ZAAMO)) {
-    DEFINE_XAMO(amoadd_w)
-    DEFINE_XAMO(amoswap_w)
-    DEFINE_XAMO(amoand_w)
-    DEFINE_XAMO(amoor_w)
-    DEFINE_XAMO(amoxor_w)
-    DEFINE_XAMO(amomin_w)
-    DEFINE_XAMO(amomax_w)
-    DEFINE_XAMO(amominu_w)
-    DEFINE_XAMO(amomaxu_w)
-
-    if (xlen_eq(64)) {
-      DEFINE_XAMO(amoadd_d)
-      DEFINE_XAMO(amoswap_d)
-      DEFINE_XAMO(amoand_d)
-      DEFINE_XAMO(amoor_d)
-      DEFINE_XAMO(amoxor_d)
-      DEFINE_XAMO(amomin_d)
-      DEFINE_XAMO(amomax_d)
-      DEFINE_XAMO(amominu_d)
-      DEFINE_XAMO(amomaxu_d)
-    }
-  }
-
-  if (ext_enabled(EXT_ZALRSC)) {
-    DEFINE_LR_AQRL(lr_w)
-    DEFINE_XAMO(sc_w)
-
-    if (xlen_eq(64)) {
-      DEFINE_LR_AQRL(lr_d)
-      DEFINE_XAMO(sc_d)
-    }
-  }
-
-  if (ext_enabled(EXT_ZACAS)) {
-    DEFINE_XAMO(amocas_w)
-    DEFINE_XAMO(amocas_d)
-
-    if (xlen_eq(64))
-      DEFINE_XAMO(amocas_q)
-  }
-
-  if (ext_enabled(EXT_ZABHA)) {
-    DEFINE_XAMO(amoadd_b)
-    DEFINE_XAMO(amoswap_b)
-    DEFINE_XAMO(amoand_b)
-    DEFINE_XAMO(amoor_b)
-    DEFINE_XAMO(amoxor_b)
-    DEFINE_XAMO(amomin_b)
-    DEFINE_XAMO(amomax_b)
-    DEFINE_XAMO(amominu_b)
-    DEFINE_XAMO(amomaxu_b)
-    DEFINE_XAMO(amocas_b)
-    DEFINE_XAMO(amoadd_h)
-    DEFINE_XAMO(amoswap_h)
-    DEFINE_XAMO(amoand_h)
-    DEFINE_XAMO(amoor_h)
-    DEFINE_XAMO(amoxor_h)
-    DEFINE_XAMO(amomin_h)
-    DEFINE_XAMO(amomax_h)
-    DEFINE_XAMO(amominu_h)
-    DEFINE_XAMO(amomaxu_h)
-    DEFINE_XAMO(amocas_h)
-  }
-
-  if (ext_enabled(EXT_ZAWRS)) {
-    DEFINE_NOARG(wrs_sto);
-    DEFINE_NOARG(wrs_nto);
-  }
-
-  if (ext_enabled(EXT_ZILX)) {
-    // `lxb`/`lxbu` are assembler pseudoinstructions for `lxsb`/`lxsbu`; add
-    // them first so they win when disassembling the shared encoding.
-    add_zilx_insn(this, "lxb", match_lxsb, mask_lxsb);
-    add_zilx_insn(this, "lxbu", match_lxsbu, mask_lxsbu);
-
-    // unscaled indexed loads
-    DEFINE_ZILX(lxh)
-    DEFINE_ZILX(lxw)
-    DEFINE_ZILX(lxhu)
-
-    // scaled indexed loads
-    DEFINE_ZILX(lxsb)
-    DEFINE_ZILX(lxsh)
-    DEFINE_ZILX(lxsw)
-    DEFINE_ZILX(lxsbu)
-    DEFINE_ZILX(lxshu)
-
-    if (xlen_eq(64)) {
-      // unscaled indexed loads (RV64-only widths)
-      DEFINE_ZILX(lxd)
-      DEFINE_ZILX(lxwu)
-
-      // scaled indexed loads (RV64-only widths)
-      DEFINE_ZILX(lxsd)
-      DEFINE_ZILX(lxswu)
-
-      // scaled indexed loads with zero-extended 32-bit index (RV64-only)
-      DEFINE_ZILX(lxsuwb)
-      DEFINE_ZILX(lxsuwh)
-      DEFINE_ZILX(lxsuww)
-      DEFINE_ZILX(lxsuwd)
-      DEFINE_ZILX(lxsuwbu)
-      DEFINE_ZILX(lxsuwhu)
-      DEFINE_ZILX(lxsuwwu)
-    }
-  }
-
-  if (ext_enabled(EXT_ZICFILP)) {
-    // lpad encodes as `auipc x0, label`, so it needs to be added before auipc
-    // for higher disassembling priority
-    DISASM_INSN("lpad", lpad, 0, {&bigimm});
-  }
-
-  add_insn(new disasm_insn_t("j", match_jal, mask_jal | mask_rd, {&jump_target}));
-  add_insn(new disasm_insn_t("jal", match_jal | match_rd_ra, mask_jal | mask_rd, {&jump_target}));
-  add_insn(new disasm_insn_t("jal", match_jal, mask_jal, {&xrd, &jump_target}));
-
-  DEFINE_B1TYPE("beqz", beq);
-  DEFINE_B1TYPE("bnez", bne);
-  DEFINE_B1TYPE("bltz", blt);
-  DEFINE_B1TYPE("bgez", bge);
-  DEFINE_BTYPE(beq)
-  DEFINE_BTYPE(bne)
-  DEFINE_BTYPE(blt)
-  DEFINE_BTYPE(bge)
-  DEFINE_BTYPE(bltu)
-  DEFINE_BTYPE(bgeu)
-
-  DEFINE_LTYPE(lui);
-  DEFINE_LTYPE(auipc);
-
-  add_insn(new disasm_insn_t("ret", match_jalr | match_rs1_ra, mask_jalr | mask_rd | mask_rs1 | mask_imm, {}));
-  DEFINE_I2TYPE("jr", jalr);
-  add_insn(new disasm_insn_t("jalr", match_jalr | match_rd_ra, mask_jalr | mask_rd | mask_imm, {&xrs1}));
-  DEFINE_ITYPE(jalr);
-
-  add_noarg_insn(this, "nop", match_addi, mask_addi | mask_rd | mask_rs1 | mask_imm);
-  DEFINE_I0TYPE("li", addi);
-  DEFINE_I1TYPE("mv", addi);
-  DEFINE_ITYPE(addi);
-  DEFINE_ITYPE(slti);
-  add_insn(new disasm_insn_t("seqz", match_sltiu | (1 << imm_shift), mask_sltiu | mask_imm, {&xrd, &xrs1}));
-  DEFINE_ITYPE(sltiu);
-  add_insn(new disasm_insn_t("not", match_xori | mask_imm, mask_xori | mask_imm, {&xrd, &xrs1}));
-  DEFINE_ITYPE(xori);
-
-  DEFINE_ITYPE_SHIFT(slli);
-  DEFINE_ITYPE_SHIFT(srli);
-  DEFINE_ITYPE_SHIFT(srai);
-
-  DEFINE_ITYPE(ori);
-  DEFINE_ITYPE(andi);
-
-  if (xlen_eq(64)) {
-    DEFINE_I1TYPE("sext.w", addiw);
-    DEFINE_ITYPE(addiw);
-
-    DEFINE_ITYPE_SHIFTW(slliw);
-    DEFINE_ITYPE_SHIFTW(srliw);
-    DEFINE_ITYPE_SHIFTW(sraiw);
-
-    DEFINE_RTYPE(addw);
-    DEFINE_RTYPE(subw);
-    DEFINE_RTYPE(sllw);
-    DEFINE_RTYPE(srlw);
-    DEFINE_RTYPE(sraw);
-  }
-
-  DEFINE_RTYPE(add);
-  DEFINE_RTYPE(sub);
-  DEFINE_RTYPE(sll);
-  DEFINE_RTYPE(slt);
-  add_insn(new disasm_insn_t("snez", match_sltu, mask_sltu | mask_rs1, {&xrd, &xrs2}));
-  DEFINE_RTYPE(sltu);
-  DEFINE_RTYPE(xor);
-  DEFINE_RTYPE(srl);
-  DEFINE_RTYPE(sra);
-  DEFINE_RTYPE(or);
-  DEFINE_RTYPE(and);
-
-  DEFINE_NOARG(ecall);
-  DEFINE_NOARG(ebreak);
-  DEFINE_NOARG(mret);
-  DEFINE_NOARG(dret);
-  if (ext_enabled(EXT_SMRNMI))
-    DEFINE_NOARG(mnret);
-  DEFINE_NOARG(wfi);
-  add_insn(new disasm_insn_t("fence", match_fence, mask_fence, {&iorw}));
-  DEFINE_NOARG(fence_i);
-
-  add_insn(new disasm_insn_t("csrr", match_csrrs, mask_csrrs | mask_rs1, {&xrd, &csr}));
-  add_insn(new disasm_insn_t("csrw", match_csrrw, mask_csrrw | mask_rd, {&csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrs", match_csrrs, mask_csrrs | mask_rd, {&csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrc", match_csrrc, mask_csrrc | mask_rd, {&csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrwi", match_csrrwi, mask_csrrwi | mask_rd, {&csr, &zimm5}));
-  add_insn(new disasm_insn_t("csrsi", match_csrrsi, mask_csrrsi | mask_rd, {&csr, &zimm5}));
-  add_insn(new disasm_insn_t("csrci", match_csrrci, mask_csrrci | mask_rd, {&csr, &zimm5}));
-  add_insn(new disasm_insn_t("csrrw", match_csrrw, mask_csrrw, {&xrd, &csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrrs", match_csrrs, mask_csrrs, {&xrd, &csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrrc", match_csrrc, mask_csrrc, {&xrd, &csr, &xrs1}));
-  add_insn(new disasm_insn_t("csrrwi", match_csrrwi, mask_csrrwi, {&xrd, &csr, &zimm5}));
-  add_insn(new disasm_insn_t("csrrsi", match_csrrsi, mask_csrrsi, {&xrd, &csr, &zimm5}));
-  add_insn(new disasm_insn_t("csrrci", match_csrrci, mask_csrrci, {&xrd, &csr, &zimm5}));
-
-  if (ext_enabled('S')) {
-    DEFINE_NOARG(sret);
-    DEFINE_SFENCE_TYPE(sfence_vma);
-  }
-
-  if (ext_enabled('M')) {
-    DEFINE_RTYPE(mul);
-    DEFINE_RTYPE(mulh);
-    DEFINE_RTYPE(mulhu);
-    DEFINE_RTYPE(mulhsu);
-    DEFINE_RTYPE(div);
-    DEFINE_RTYPE(divu);
-    DEFINE_RTYPE(rem);
-    DEFINE_RTYPE(remu);
-
-    if (xlen_eq(64)) {
-      DEFINE_RTYPE(mulw);
-      DEFINE_RTYPE(divw);
-      DEFINE_RTYPE(divuw);
-      DEFINE_RTYPE(remw);
-      DEFINE_RTYPE(remuw);
-    }
-  }
-
-  if (ext_enabled(EXT_ZBA)) {
-    DEFINE_RTYPE(sh1add);
-    DEFINE_RTYPE(sh2add);
-    DEFINE_RTYPE(sh3add);
-    if (xlen_eq(64)) {
-      DEFINE_ITYPE_SHIFT(slli_uw);
-      add_insn(new disasm_insn_t("zext.w", match_add_uw, mask_add_uw | mask_rs2, {&xrd, &xrs1}));
-      DEFINE_RTYPE(add_uw);
-      DEFINE_RTYPE(sh1add_uw);
-      DEFINE_RTYPE(sh2add_uw);
-      DEFINE_RTYPE(sh3add_uw);
-    }
-  }
-
-  if (ext_enabled(EXT_ZBB)) {
-    DEFINE_RTYPE(ror);
-    DEFINE_RTYPE(rol);
-    DEFINE_ITYPE_SHIFT(rori);
-    DEFINE_R1TYPE(ctz);
-    DEFINE_R1TYPE(clz);
-    DEFINE_R1TYPE(cpop);
-    DEFINE_RTYPE(min);
-    DEFINE_RTYPE(minu);
-    DEFINE_RTYPE(max);
-    DEFINE_RTYPE(maxu);
-    DEFINE_RTYPE(andn);
-    DEFINE_RTYPE(orn);
-    DEFINE_RTYPE(xnor);
-    DEFINE_R1TYPE(sext_b);
-    DEFINE_R1TYPE(sext_h);
-    DEFINE_R1TYPE(orc_b);
-    add_insn(new disasm_insn_t("zext.h", (isa->get_max_xlen() == 32 ? match_pack : match_packw), mask_pack | mask_rs2, {&xrd, &xrs1}));
-    if (xlen_eq(64)) {
-      DEFINE_RTYPE(rorw);
-      DEFINE_RTYPE(rolw);
-      DEFINE_ITYPE_SHIFTW(roriw);
-      DEFINE_R1TYPE(ctzw);
-      DEFINE_R1TYPE(clzw);
-      DEFINE_R1TYPE(cpopw);
-    }
-  }
-
-  if (ext_enabled(EXT_ZBC)) {
-    DEFINE_RTYPE(clmul);
-    DEFINE_RTYPE(clmulh);
-    DEFINE_RTYPE(clmulr);
-  }
-
-  if (ext_enabled(EXT_ZBS)) {
-    DEFINE_RTYPE(bclr);
-    DEFINE_RTYPE(binv);
-    DEFINE_RTYPE(bset);
-    DEFINE_RTYPE(bext);
-    DEFINE_ITYPE_SHIFT(bclri);
-    DEFINE_ITYPE_SHIFT(binvi);
-    DEFINE_ITYPE_SHIFT(bseti);
-    DEFINE_ITYPE_SHIFT(bexti);
-  }
-
-  if (ext_enabled(EXT_ZBKB)) {
-    DEFINE_R1TYPE(brev8);
-    DEFINE_RTYPE(pack);
-    DEFINE_RTYPE(packh);
-    if (xlen_eq(64)) {
-      DEFINE_RTYPE(packw);
-    }
-    if (xlen_eq(32)) {
-      DEFINE_R1TYPE(zip);
-      DEFINE_R1TYPE(unzip);
-    }
-  }
-
-  if (ext_enabled(EXT_ZBB) || ext_enabled(EXT_ZBKB)) {
-    if (xlen_eq(64))
-      DEFINE_R1TYPE(rev8);
-    if (xlen_eq(32))
-      add_insn(new disasm_insn_t("rev8", match_rev8_rv32, mask_rev8_rv32, {&xrd, &xrs1}));
-  }
-
-  if (ext_enabled(EXT_ZBKX)) {
-    DEFINE_RTYPE(xperm4);
-    DEFINE_RTYPE(xperm8);
-  }
-
-  if (ext_enabled(EXT_SVINVAL)) {
-    DEFINE_NOARG(sfence_w_inval);
-    DEFINE_NOARG(sfence_inval_ir);
-    DEFINE_SFENCE_TYPE(sinval_vma);
-    DEFINE_SFENCE_TYPE(hinval_vvma);
-    DEFINE_SFENCE_TYPE(hinval_gvma);
-  }
-
-  if (ext_enabled('F')) {
-    DEFINE_FLOAD(flw)
-    DEFINE_FSTORE(fsw)
-    DEFINE_XFTYPE(fmv_w_x);
-    DEFINE_FXTYPE(fmv_x_w);
-  }
-
-  if (ext_enabled('F') || ext_enabled(EXT_ZFINX)) {
-    DEFINE_FRTYPE(fadd_s);
-    DEFINE_FRTYPE(fsub_s);
-    DEFINE_FRTYPE(fmul_s);
-    DEFINE_FRTYPE(fdiv_s);
-    DEFINE_FR1TYPE(fsqrt_s);
-    DEFINE_FRTYPE(fmin_s);
-    DEFINE_FRTYPE(fmax_s);
-    DEFINE_FR3TYPE(fmadd_s);
-    DEFINE_FR3TYPE(fmsub_s);
-    DEFINE_FR3TYPE(fnmadd_s);
-    DEFINE_FR3TYPE(fnmsub_s);
-    DEFINE_FRTYPE(fsgnj_s);
-    DEFINE_FRTYPE(fsgnjn_s);
-    DEFINE_FRTYPE(fsgnjx_s);
-    DEFINE_FR1TYPE(fcvt_s_d);
-    DEFINE_XFTYPE(fcvt_s_w);
-    DEFINE_XFTYPE(fcvt_s_wu);
-    DEFINE_XFTYPE(fcvt_s_wu);
-    DEFINE_FXTYPE(fcvt_w_s);
-    DEFINE_FXTYPE(fcvt_wu_s);
-    DEFINE_FXTYPE(fclass_s);
-    DEFINE_FX2TYPE(feq_s);
-    DEFINE_FX2TYPE(flt_s);
-    DEFINE_FX2TYPE(fle_s);
-
-    if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fcvt_s_l);
-      DEFINE_XFTYPE(fcvt_s_lu);
-      DEFINE_FXTYPE(fcvt_l_s);
-      DEFINE_FXTYPE(fcvt_lu_s);
-    }
-  }
-
-  if (ext_enabled('D')) {
-    DEFINE_FLOAD(fld)
-    DEFINE_FSTORE(fsd)
-
-    if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fmv_d_x);
-      DEFINE_FXTYPE(fmv_x_d);
-    }
-  }
-
-  if (ext_enabled('D') || ext_enabled(EXT_ZDINX)) {
-    DEFINE_FRTYPE(fadd_d);
-    DEFINE_FRTYPE(fsub_d);
-    DEFINE_FRTYPE(fmul_d);
-    DEFINE_FRTYPE(fdiv_d);
-    DEFINE_FR1TYPE(fsqrt_d);
-    DEFINE_FRTYPE(fmin_d);
-    DEFINE_FRTYPE(fmax_d);
-    DEFINE_FR3TYPE(fmadd_d);
-    DEFINE_FR3TYPE(fmsub_d);
-    DEFINE_FR3TYPE(fnmadd_d);
-    DEFINE_FR3TYPE(fnmsub_d);
-    DEFINE_FRTYPE(fsgnj_d);
-    DEFINE_FRTYPE(fsgnjn_d);
-    DEFINE_FRTYPE(fsgnjx_d);
-    DEFINE_FR1TYPE(fcvt_d_s);
-    DEFINE_XFTYPE(fcvt_d_w);
-    DEFINE_XFTYPE(fcvt_d_wu);
-    DEFINE_XFTYPE(fcvt_d_wu);
-    DEFINE_FXTYPE(fcvt_w_d);
-    DEFINE_FXTYPE(fcvt_wu_d);
-    DEFINE_FXTYPE(fclass_d);
-    DEFINE_FX2TYPE(feq_d);
-    DEFINE_FX2TYPE(flt_d);
-    DEFINE_FX2TYPE(fle_d);
-
-    if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fcvt_d_l);
-      DEFINE_XFTYPE(fcvt_d_lu);
-      DEFINE_FXTYPE(fcvt_l_d);
-      DEFINE_FXTYPE(fcvt_lu_d);
-    }
-  }
-
-  if (ext_enabled(EXT_ZFA)) {
-    DEFINE_FLITYPE(fli_s);
-    DEFINE_FRTYPE(fminm_s);
-    DEFINE_FRTYPE(fmaxm_s);
-    DEFINE_FR1TYPE(fround_s);
-    DEFINE_FR1TYPE(froundnx_s);
-    DEFINE_FX2TYPE(fleq_s);
-    DEFINE_FX2TYPE(fltq_s);
-
-    if (ext_enabled(EXT_ZFH) || ext_enabled(EXT_ZVFH)) {
-      DEFINE_FLITYPE(fli_h);
-      DEFINE_FRTYPE(fminm_h);
-      DEFINE_FRTYPE(fmaxm_h);
-      DEFINE_FR1TYPE(fround_h);
-      DEFINE_FR1TYPE(froundnx_h);
-      DEFINE_FX2TYPE(fleq_h);
-      DEFINE_FX2TYPE(fltq_h);
-    }
-
-    if (ext_enabled('D')) {
-      DEFINE_FLITYPE(fli_d);
-      DEFINE_FRTYPE(fminm_d);
-      DEFINE_FRTYPE(fmaxm_d);
-      DEFINE_FR1TYPE(fround_d);
-      DEFINE_FR1TYPE(froundnx_d);
-      DEFINE_FX2TYPE(fleq_d);
-      DEFINE_FX2TYPE(fltq_d);
-      DEFINE_FXRTYPE(fcvtmod_w_d);
-
-      if (xlen_eq(32)) {
-        DEFINE_XF2TYPE(fmvp_d_x);
-        DEFINE_FXTYPE(fmvh_x_d);
-      }
-    }
-
-    if (ext_enabled('Q')) {
-      DEFINE_FLITYPE(fli_q);
-      DEFINE_FRTYPE(fminm_q);
-      DEFINE_FRTYPE(fmaxm_q);
-      DEFINE_FR1TYPE(fround_q);
-      DEFINE_FR1TYPE(froundnx_q);
-      DEFINE_FX2TYPE(fleq_q);
-      DEFINE_FX2TYPE(fltq_q);
-
-      if (xlen_eq(64)) {
-        DEFINE_XF2TYPE(fmvp_q_x);
-        DEFINE_FXTYPE(fmvh_x_q);
-      }
-    }
-  }
-
-  if (ext_enabled(EXT_ZFH)) {
-    DEFINE_FRTYPE(fadd_h);
-    DEFINE_FRTYPE(fsub_h);
-    DEFINE_FRTYPE(fmul_h);
-    DEFINE_FRTYPE(fdiv_h);
-    DEFINE_FR1TYPE(fsqrt_h);
-    DEFINE_FRTYPE(fmin_h);
-    DEFINE_FRTYPE(fmax_h);
-    DEFINE_FR3TYPE(fmadd_h);
-    DEFINE_FR3TYPE(fmsub_h);
-    DEFINE_FR3TYPE(fnmadd_h);
-    DEFINE_FR3TYPE(fnmsub_h);
-    DEFINE_FRTYPE(fsgnj_h);
-    DEFINE_FRTYPE(fsgnjn_h);
-    DEFINE_FRTYPE(fsgnjx_h);
-    DEFINE_XFTYPE(fcvt_h_w);
-    DEFINE_XFTYPE(fcvt_h_wu);
-    DEFINE_XFTYPE(fcvt_h_wu);
-    DEFINE_FXTYPE(fcvt_w_h);
-    DEFINE_FXTYPE(fcvt_wu_h);
-    DEFINE_FXTYPE(fclass_h);
-    DEFINE_FX2TYPE(feq_h);
-    DEFINE_FX2TYPE(flt_h);
-    DEFINE_FX2TYPE(fle_h);
-
-    if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fcvt_h_l);
-      DEFINE_XFTYPE(fcvt_h_lu);
-      DEFINE_FXTYPE(fcvt_l_h);
-      DEFINE_FXTYPE(fcvt_lu_h);
-    }
-  }
-
-  if (ext_enabled(EXT_ZHINX)) {
-    DEFINE_RTYPE(fadd_h);
-    DEFINE_RTYPE(fsub_h);
-    DEFINE_RTYPE(fmul_h);
-    DEFINE_RTYPE(fdiv_h);
-    DEFINE_R1TYPE(fsqrt_h);
-    DEFINE_RTYPE(fmin_h);
-    DEFINE_RTYPE(fmax_h);
-    DEFINE_R3TYPE(fmadd_h);
-    DEFINE_R3TYPE(fmsub_h);
-    DEFINE_R3TYPE(fnmadd_h);
-    DEFINE_R3TYPE(fnmsub_h);
-    DEFINE_RTYPE(fsgnj_h);
-    DEFINE_RTYPE(fsgnjn_h);
-    DEFINE_RTYPE(fsgnjx_h);
-    DEFINE_R1TYPE(fcvt_h_w);
-    DEFINE_R1TYPE(fcvt_h_wu);
-    DEFINE_R1TYPE(fcvt_h_wu);
-    DEFINE_R1TYPE(fcvt_w_h);
-    DEFINE_R1TYPE(fcvt_wu_h);
-    DEFINE_R1TYPE(fclass_h);
-    DEFINE_RTYPE(feq_h);
-    DEFINE_RTYPE(flt_h);
-    DEFINE_RTYPE(fle_h);
-
-    if (xlen_eq(64)) {
-      DEFINE_R1TYPE(fcvt_h_l);
-      DEFINE_R1TYPE(fcvt_h_lu);
-      DEFINE_R1TYPE(fcvt_l_h);
-      DEFINE_R1TYPE(fcvt_lu_h);
-    }
-  }
-
-  if (ext_enabled(EXT_ZFHMIN)) {
-    DEFINE_FR1TYPE(fcvt_h_s);
-    DEFINE_FR1TYPE(fcvt_h_d);
-    if (ext_enabled('Q'))
-      DEFINE_FR1TYPE(fcvt_h_q);
-    DEFINE_FR1TYPE(fcvt_s_h);
-    DEFINE_FR1TYPE(fcvt_d_h);
-    if (ext_enabled('Q'))
-      DEFINE_FR1TYPE(fcvt_q_h);
-  }
-
-  if (ext_enabled(EXT_INTERNAL_ZFH_MOVE)) {
-    DEFINE_FLOAD(flh)
-    DEFINE_FSTORE(fsh)
-    DEFINE_XFTYPE(fmv_h_x);
-    DEFINE_FXTYPE(fmv_x_h);
-  }
-
-  if (ext_enabled(EXT_ZHINXMIN)) {
-    DEFINE_R1TYPE(fcvt_h_s);
-    DEFINE_R1TYPE(fcvt_h_d);
-    //DEFINE_R1TYPE(fcvt_h_q);
-    DEFINE_R1TYPE(fcvt_s_h);
-    DEFINE_R1TYPE(fcvt_d_h);
-    //DEFINE_R1TYPE(fcvt_q_h);
-  }
-
-  if (ext_enabled(EXT_ZIBI)) {
-     DEFINE_BIMMTYPE(beqi)
-     DEFINE_BIMMTYPE(bnei)
-  }
-
-  if (ext_enabled('Q')) {
-    DEFINE_FLOAD(flq)
-    DEFINE_FSTORE(fsq)
-    DEFINE_FRTYPE(fadd_q);
-    DEFINE_FRTYPE(fsub_q);
-    DEFINE_FRTYPE(fmul_q);
-    DEFINE_FRTYPE(fdiv_q);
-    DEFINE_FR1TYPE(fsqrt_q);
-    DEFINE_FRTYPE(fmin_q);
-    DEFINE_FRTYPE(fmax_q);
-    DEFINE_FR3TYPE(fmadd_q);
-    DEFINE_FR3TYPE(fmsub_q);
-    DEFINE_FR3TYPE(fnmadd_q);
-    DEFINE_FR3TYPE(fnmsub_q);
-    DEFINE_FRTYPE(fsgnj_q);
-    DEFINE_FRTYPE(fsgnjn_q);
-    DEFINE_FRTYPE(fsgnjx_q);
-    DEFINE_FR1TYPE(fcvt_s_q);
-    DEFINE_FR1TYPE(fcvt_d_q);
-    DEFINE_FR1TYPE(fcvt_q_s);
-    DEFINE_FR1TYPE(fcvt_q_d);
-    DEFINE_XFTYPE(fcvt_q_w);
-    DEFINE_XFTYPE(fcvt_q_wu);
-    DEFINE_XFTYPE(fcvt_q_wu);
-    DEFINE_FXTYPE(fcvt_w_q);
-    DEFINE_FXTYPE(fcvt_wu_q);
-    DEFINE_FXTYPE(fclass_q);
-    DEFINE_FX2TYPE(feq_q);
-    DEFINE_FX2TYPE(flt_q);
-    DEFINE_FX2TYPE(fle_q);
-
-    if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fcvt_q_l);
-      DEFINE_XFTYPE(fcvt_q_lu);
-      DEFINE_FXTYPE(fcvt_l_q);
-      DEFINE_FXTYPE(fcvt_lu_q);
-    }
-  }
-
-  if (ext_enabled(EXT_ZFBFMIN)) {
-    DEFINE_FR1TYPE(fcvt_bf16_s);
-    DEFINE_FR1TYPE(fcvt_s_bf16);
-  }
-
-  // ext-h
-  if (ext_enabled('H')) {
-    DEFINE_XLOAD_BASE(hlv_b)
-    DEFINE_XLOAD_BASE(hlv_bu)
-    DEFINE_XLOAD_BASE(hlv_h)
-    DEFINE_XLOAD_BASE(hlv_hu)
-    DEFINE_XLOAD_BASE(hlv_w)
-    if (xlen_eq(64)) {
-        DEFINE_XLOAD_BASE(hlv_wu)
-        DEFINE_XLOAD_BASE(hlv_d)
-    }
-
-    DEFINE_XLOAD_BASE(hlvx_hu)
-    DEFINE_XLOAD_BASE(hlvx_wu)
-
-    DEFINE_XSTORE_BASE(hsv_b)
-    DEFINE_XSTORE_BASE(hsv_h)
-    DEFINE_XSTORE_BASE(hsv_w)
-    if (xlen_eq(64)) {
-        DEFINE_XSTORE_BASE(hsv_d)
-    }
-
-    DEFINE_SFENCE_TYPE(hfence_gvma);
-    DEFINE_SFENCE_TYPE(hfence_vvma);
-  }
-
-  // ext-c
-  if (ext_enabled(EXT_ZCA)) {
-    DISASM_INSN("c.ebreak", c_add, mask_rd | mask_rvc_rs2, {});
-    add_insn(new disasm_insn_t("c.ret", match_c_jr | match_rd_ra, mask_c_jr | mask_rd | mask_rvc_imm, {}));
-    DISASM_INSN("c.jr", c_jr, mask_rvc_imm, {&rvc_rs1});
-    DISASM_INSN("c.jalr", c_jalr, mask_rvc_imm, {&rvc_rs1});
-    DISASM_INSN("c.nop", c_addi, mask_rd | mask_rvc_imm, {});
-    DISASM_INSN("c.addi16sp", c_addi16sp, mask_rd, {&rvc_sp, &rvc_addi16sp_imm});
-    DISASM_INSN("c.addi4spn", c_addi4spn, 0, {&rvc_rs2s, &rvc_sp, &rvc_addi4spn_imm});
-    DISASM_INSN("c.li", c_li, 0, {&xrd, &rvc_imm});
-    DISASM_INSN("c.lui", c_lui, 0, {&xrd, &rvc_uimm});
-    DISASM_INSN("c.addi", c_addi, 0, {&xrd, &rvc_imm});
-    // On RV32 the shift amount is 5 bits, so bit 12 is reserved.
-    const uint32_t rvc_shamt_msb = xlen_eq(64) ? 0 : mask_rvc_shamt_msb;
-    DISASM_INSN("c.slli", c_slli, rvc_shamt_msb, {&rvc_rs1, &rvc_shamt});
-    DISASM_INSN("c.srli", c_srli, rvc_shamt_msb, {&rvc_rs1s, &rvc_shamt});
-    DISASM_INSN("c.srai", c_srai, rvc_shamt_msb, {&rvc_rs1s, &rvc_shamt});
-    DISASM_INSN("c.andi", c_andi, 0, {&rvc_rs1s, &rvc_imm});
-    DISASM_INSN("c.mv", c_mv, 0, {&xrd, &rvc_rs2});
-    DISASM_INSN("c.add", c_add, 0, {&xrd, &rvc_rs2});
-    DISASM_INSN("c.sub", c_sub, 0, {&rvc_rs1s, &rvc_rs2s});
-    DISASM_INSN("c.and", c_and, 0, {&rvc_rs1s, &rvc_rs2s});
-    DISASM_INSN("c.or", c_or, 0, {&rvc_rs1s, &rvc_rs2s});
-    DISASM_INSN("c.xor", c_xor, 0, {&rvc_rs1s, &rvc_rs2s});
-    DISASM_INSN("c.lwsp", c_lwsp, 0, {&xrd, &rvc_lwsp_address});
-    DISASM_INSN("c.swsp", c_swsp, 0, {&rvc_rs2, &rvc_swsp_address});
-    DISASM_INSN("c.lw", c_lw, 0, {&rvc_rs2s, &rvc_lw_address});
-    DISASM_INSN("c.sw", c_sw, 0, {&rvc_rs2s, &rvc_lw_address});
-    DISASM_INSN("c.beqz", c_beqz, 0, {&rvc_rs1s, &rvc_branch_target});
-    DISASM_INSN("c.bnez", c_bnez, 0, {&rvc_rs1s, &rvc_branch_target});
-    DISASM_INSN("c.j", c_j, 0, {&rvc_jump_target});
-    if (xlen_eq_strict(32)) {
-      DISASM_INSN("c.jal", c_jal, 0, {&rvc_jump_target});
-    } else {
-      DISASM_INSN("c.addiw", c_addiw, 0, {&xrd, &rvc_imm});
-    }
-
-    if (xlen_eq(64)) {
-      DISASM_INSN("c.addw", c_addw, 0, {&rvc_rs1s, &rvc_rs2s});
-      DISASM_INSN("c.subw", c_subw, 0, {&rvc_rs1s, &rvc_rs2s});
-    }
-
-    if (xlen_eq_strict(64) || ext_enabled_strict(EXT_ZCLSD)) {
-      DISASM_INSN("c.ld", c_ld, 0, {&rvc_rs2s, &rvc_ld_address});
-      DISASM_INSN("c.ldsp", c_ldsp, 0, {&xrd, &rvc_ldsp_address});
-      DISASM_INSN("c.sd", c_sd, 0, {&rvc_rs2s, &rvc_ld_address});
-      DISASM_INSN("c.sdsp", c_sdsp, 0, {&rvc_rs2, &rvc_sdsp_address});
-    }
-  }
-
-  if (ext_enabled(EXT_ZCD)) {
-    DISASM_INSN("c.fld", c_fld, 0, {&rvc_fp_rs2s, &rvc_ld_address});
-    DISASM_INSN("c.fldsp", c_fldsp, 0, {&frd, &rvc_ldsp_address});
-    DISASM_INSN("c.fsd", c_fsd, 0, {&rvc_fp_rs2s, &rvc_ld_address});
-    DISASM_INSN("c.fsdsp", c_fsdsp, 0, {&rvc_fp_rs2, &rvc_sdsp_address});
-  }
-
-  if (ext_enabled(EXT_ZCF)) {
-    DISASM_INSN("c.flw", c_flw, 0, {&rvc_fp_rs2s, &rvc_lw_address});
-    DISASM_INSN("c.flwsp", c_flwsp, 0, {&frd, &rvc_lwsp_address});
-    DISASM_INSN("c.fsw", c_fsw, 0, {&rvc_fp_rs2s, &rvc_lw_address});
-    DISASM_INSN("c.fswsp", c_fswsp, 0, {&rvc_fp_rs2, &rvc_swsp_address});
-  }
-
-  if (ext_enabled(EXT_ZCB)) {
-    DISASM_INSN("c.zext.b", c_zext_b, 0, {&rvc_rs1s});
-    DISASM_INSN("c.sext.b", c_sext_b, 0, {&rvc_rs1s});
-    DISASM_INSN("c.zext.h", c_zext_h, 0, {&rvc_rs1s});
-    DISASM_INSN("c.sext.h", c_sext_h, 0, {&rvc_rs1s});
-    if (xlen_eq(64)) {
-      DISASM_INSN("c.zext.w", c_zext_w, 0, {&rvc_rs1s});
-    }
-    DISASM_INSN("c.not", c_not, 0, {&rvc_rs1s});
-    DISASM_INSN("c.mul", c_mul, 0, {&rvc_rs1s, &rvc_rs2s});
-    DISASM_INSN("c.lbu", c_lbu, 0, {&rvc_rs2s, &rvb_b_address});
-    DISASM_INSN("c.lhu", c_lhu, 0, {&rvc_rs2s, &rvb_h_address});
-    DISASM_INSN("c.lh", c_lh, 0, {&rvc_rs2s, &rvb_h_address});
-    DISASM_INSN("c.sb", c_sb, 0, {&rvc_rs2s, &rvb_b_address});
-    DISASM_INSN("c.sh", c_sh, 0, {&rvc_rs2s, &rvb_h_address});
-  }
-
-  if (ext_enabled(EXT_ZCMP)) {
-    if (xlen_eq_strict(32)) {
-      DISASM_INSN("cm.push", cm_push, 0, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_32});
-      DISASM_INSN("cm.pop", cm_pop, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
-      DISASM_INSN("cm.popret", cm_popret, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
-      DISASM_INSN("cm.popretz", cm_popretz, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
-    } else {
-      DISASM_INSN("cm.push", cm_push, 0, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_64});
-      DISASM_INSN("cm.pop", cm_pop, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
-      DISASM_INSN("cm.popret", cm_popret, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
-      DISASM_INSN("cm.popretz", cm_popretz, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
-    }
-
-    DISASM_INSN("cm.mva01s", cm_mva01s, 0, {&rvc_r1s, &rvc_r2s});
-    DISASM_INSN("cm.mvsa01", cm_mvsa01, 0, {&rvc_r1s, &rvc_r2s});
-  }
-
-  if (ext_enabled(EXT_ZCMT)) {
-    DISASM_INSN("cm.jt", cm_jalt, 0x380, {&rvcm_jt_index});
-    DISASM_INSN("cm.jalt", cm_jalt, 0, {&rvcm_jt_index});
-  }
-
-  if (isa->has_any_vector() || !strict) {
-    DISASM_INSN("vsetivli", vsetivli, 0, {&xrd, &zimm5, &v_vtype});
-    DISASM_INSN("vsetvli", vsetvli, 0, {&xrd, &xrs1, &v_vtype});
-    DEFINE_RTYPE(vsetvl);
-
-    std::vector<const arg_t *> v_ld_unit = {&vd, &v_address, opt, &vm};
-    std::vector<const arg_t *> v_st_unit = {&vs3, &v_address, opt, &vm};
-    std::vector<const arg_t *> v_ld_stride = {&vd, &v_address, &xrs2, opt, &vm};
-    std::vector<const arg_t *> v_st_stride = {&vs3, &v_address, &xrs2, opt, &vm};
-    std::vector<const arg_t *> v_ld_index = {&vd, &v_address, &vs2, opt, &vm};
-    std::vector<const arg_t *> v_st_index = {&vs3, &v_address, &vs2, opt, &vm};
-
-    add_insn(new disasm_insn_t("vlm.v",  match_vlm_v,     mask_vlm_v, v_ld_unit));
-    add_insn(new disasm_insn_t("vsm.v",  match_vsm_v,     mask_vsm_v, v_st_unit));
-
-    // handle vector segment load/store
-    for (size_t elt = 0; elt <= 7; ++elt) {
-      const custom_fmt_t template_insn[] = {
-        {match_vle8_v,   mask_vle8_v,   "vl%se%d.v",   v_ld_unit},
-        {match_vse8_v,   mask_vse8_v,   "vs%se%d.v",   v_st_unit},
-
-        {match_vluxei8_v, mask_vluxei8_v, "vlux%sei%d.v", v_ld_index},
-        {match_vsuxei8_v, mask_vsuxei8_v, "vsux%sei%d.v", v_st_index},
-
-        {match_vlse8_v,  mask_vlse8_v,  "vls%se%d.v",  v_ld_stride},
-        {match_vsse8_v,  mask_vsse8_v,  "vss%se%d.v",  v_st_stride},
-
-        {match_vloxei8_v, mask_vloxei8_v, "vlox%sei%d.v", v_ld_index},
-        {match_vsoxei8_v, mask_vsoxei8_v, "vsox%sei%d.v", v_st_index},
-
-        {match_vle8ff_v, mask_vle8ff_v, "vl%se%dff.v", v_ld_unit}
-      };
-
-      reg_t elt_map[] = {0x00000000, 0x00005000, 0x00006000, 0x00007000,
-                         0x10000000, 0x10005000, 0x10006000, 0x10007000};
-
-      for (unsigned nf = 0; nf <= 7; ++nf) {
-        const auto seg_str = nf ? "seg" + std::to_string(nf + 1) : "";
-
-        for (auto item : template_insn) {
-          const reg_t match_nf = nf << 29;
-          char buf[128];
-          snprintf(buf, sizeof(buf), item.fmt, seg_str.c_str(), 8 << elt);
-          add_insn(new disasm_insn_t(
-            buf,
-            ((item.match | match_nf) & ~mask_vldst) | elt_map[elt],
-            item.mask | mask_nf,
-            item.arg
-            ));
-        }
-      }
-
-      const custom_fmt_t template_insn2[] = {
-        {match_vl1re8_v,   mask_vl1re8_v,   "vl%dre%d.v",   v_ld_unit},
-      };
-
-      for (reg_t i = 0, nf = 7; i < 4; i++, nf >>= 1) {
-        for (auto item : template_insn2) {
-          const reg_t match_nf = nf << 29;
-          char buf[128];
-          snprintf(buf, sizeof(buf), item.fmt, nf + 1, 8 << elt);
-          add_insn(new disasm_insn_t(
-            buf,
-            item.match | match_nf | elt_map[elt],
-            item.mask | mask_nf,
-            item.arg
-          ));
-        }
-      }
-    }
-
-    #define DISASM_ST_WHOLE_INSN(name, nf) \
-      add_insn(new disasm_insn_t(#name, match_vs1r_v | (nf << 29), \
-                                        mask_vs1r_v | mask_nf, \
-                                        {&vs3, &v_address}));
-    DISASM_ST_WHOLE_INSN(vs1r.v, 0);
-    DISASM_ST_WHOLE_INSN(vs2r.v, 1);
-    DISASM_ST_WHOLE_INSN(vs4r.v, 3);
-    DISASM_ST_WHOLE_INSN(vs8r.v, 7);
-
-    #undef DISASM_ST_WHOLE_INSN
-
-    #define DEFINE_VECTOR_V(code) add_vector_v_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_VV(code) add_vector_vv_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_MULTIPLYADD_VV(code) add_vector_multiplyadd_vv_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_VX(code) add_vector_vx_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_MULTIPLYADD_VX(code) add_vector_multiplyadd_vx_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_VF(code) add_vector_vf_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_MULTIPLYADD_VF(code) add_vector_multiplyadd_vf_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_VI(code) add_vector_vi_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_VIU(code) add_vector_viu_insn(this, #code, match_##code, mask_##code)
-    #define DEFINE_VECTOR_BDOTA(code) add_vector_bdota_insn(this, #code, match_##code, mask_##code)
-
-    #define DISASM_OPIV_VXI_INSN(name, sign, suf) \
-      DEFINE_VECTOR_VV(name##_##suf##v); \
-      DEFINE_VECTOR_VX(name##_##suf##x); \
-      if (sign) \
-        DEFINE_VECTOR_VI(name##_##suf##i); \
-      else \
-        DEFINE_VECTOR_VIU(name##_##suf##i)
-
-    #define DISASM_OPIV_VX__INSN(name, sign) \
-      DEFINE_VECTOR_VV(name##_vv); \
-      DEFINE_VECTOR_VX(name##_vx)
-
-    #define DISASM_OPIV_MULTIPLYADD_VX__INSN(name, sign) \
-      DEFINE_VECTOR_MULTIPLYADD_VV(name##_vv); \
-      DEFINE_VECTOR_MULTIPLYADD_VX(name##_vx)
-
-    #define DISASM_OPIV__XI_INSN(name, sign) \
-      DEFINE_VECTOR_VX(name##_vx); \
-      if (sign) \
-        DEFINE_VECTOR_VI(name##_vi); \
-      else \
-        DEFINE_VECTOR_VIU(name##_vi)
-
-    #define DISASM_OPIV_V___INSN(name, sign) DEFINE_VECTOR_VV(name##_vv)
-
-    #define DISASM_OPIV_S___INSN(name, sign) DEFINE_VECTOR_VV(name##_vs)
-
-    #define DISASM_OPIV_W___INSN(name, sign) \
-      DEFINE_VECTOR_VV(name##_wv); \
-      DEFINE_VECTOR_VX(name##_wx)
-
-    #define DISASM_OPIV_M___INSN(name, sign) DEFINE_VECTOR_VV(name##_mm)
-
-    #define DISASM_OPIV__X__INSN(name, sign) DEFINE_VECTOR_VX(name##_vx)
-
-    #define DISASM_OPIV_MULTIPLYADD__X__INSN(name, sign) DEFINE_VECTOR_MULTIPLYADD_VX(name##_vx)
-
-    #define DEFINE_VECTOR_VVM(name) \
-      add_vector_vvm_insn(this, #name, match_##name, mask_##name | mask_vm)
-
-    #define DEFINE_VECTOR_VXM(name) \
-      add_vector_vxm_insn(this, #name, match_##name, mask_##name | mask_vm)
-
-    #define DEFINE_VECTOR_VIM(name) \
-      add_vector_vim_insn(this, #name, match_##name, mask_##name | mask_vm)
-
-    #define DISASM_OPIV_VXIM_INSN(name) \
-      DEFINE_VECTOR_VVM(name##_vvm); \
-      DEFINE_VECTOR_VXM(name##_vxm); \
-      DEFINE_VECTOR_VIM(name##_vim)
-
-    #define DISASM_OPIV_VX_M_INSN(name) \
-      DEFINE_VECTOR_VVM(name##_vvm); \
-      DEFINE_VECTOR_VXM(name##_vxm)
-
-    //OPFVV/OPFVF
-    //0b00_0000
-    DISASM_OPIV_VXI_INSN(vadd,         1, v);
-    DISASM_OPIV_VX__INSN(vsub,         1);
-    DISASM_OPIV__XI_INSN(vrsub,        1);
-    DISASM_OPIV_VX__INSN(vminu,        0);
-    DISASM_OPIV_VX__INSN(vmin,         1);
-    DISASM_OPIV_VX__INSN(vmaxu,        1);
-    DISASM_OPIV_VX__INSN(vmax,         0);
-    DISASM_OPIV_VXI_INSN(vand,         1, v);
-    DISASM_OPIV_VXI_INSN(vor,          1, v);
-    DISASM_OPIV_VXI_INSN(vxor,         1, v);
-    DISASM_OPIV_VXI_INSN(vrgather,     0, v);
-    DISASM_OPIV_V___INSN(vrgatherei16, 0);
-    DISASM_OPIV__XI_INSN(vslideup,     0);
-    DISASM_OPIV__XI_INSN(vslidedown,   0);
-
-    //0b01_0000
-    DISASM_OPIV_VXIM_INSN(vadc);
-    DISASM_OPIV_VX_M_INSN(vsbc);
-    DISASM_OPIV_VXIM_INSN(vmadc);
-    DISASM_OPIV_VXI_INSN(vmadc, 1, v);
-    DISASM_OPIV_VX_M_INSN(vmsbc);
-    DISASM_OPIV_VX__INSN(vmsbc, 1);
-    DISASM_OPIV_VXIM_INSN(vmerge);
-    DISASM_INSN("vmv.v.i", vmv_v_i, 0, {&vd, &v_simm5});
-    DISASM_INSN("vmv.v.v", vmv_v_v, 0, {&vd, &vs1});
-    DISASM_INSN("vmv.v.x", vmv_v_x, 0, {&vd, &xrs1});
-    DISASM_OPIV_VXI_INSN(vmseq,     1, v);
-    DISASM_OPIV_VXI_INSN(vmsne,     1, v);
-    DISASM_OPIV_VX__INSN(vmsltu,    0);
-    DISASM_OPIV_VX__INSN(vmslt,     1);
-    DISASM_OPIV_VXI_INSN(vmsleu,    1, v);
-    DISASM_OPIV_VXI_INSN(vmsle,     1, v);
-    DISASM_OPIV__XI_INSN(vmsgtu,    1);
-    DISASM_OPIV__XI_INSN(vmsgt,     1);
-
-    //0b10_0000
-    DISASM_OPIV_VXI_INSN(vsaddu,    1, v);
-    DISASM_OPIV_VXI_INSN(vsadd,     1, v);
-    DISASM_OPIV_VX__INSN(vssubu,    0);
-    DISASM_OPIV_VX__INSN(vssub,     1);
-    DISASM_OPIV_VXI_INSN(vsll,      0, v);
-    DISASM_INSN("vmv1r.v", vmv1r_v, 0, {&vd, &vs2});
-    DISASM_INSN("vmv2r.v", vmv2r_v, 0, {&vd, &vs2});
-    DISASM_INSN("vmv4r.v", vmv4r_v, 0, {&vd, &vs2});
-    DISASM_INSN("vmv8r.v", vmv8r_v, 0, {&vd, &vs2});
-    DISASM_OPIV_VX__INSN(vsmul,     1);
-    DISASM_OPIV_VXI_INSN(vsrl,      0, v);
-    DISASM_OPIV_VXI_INSN(vsra,      0, v);
-    DISASM_OPIV_VXI_INSN(vssrl,     0, v);
-    DISASM_OPIV_VXI_INSN(vssra,     0, v);
-    DISASM_OPIV_VXI_INSN(vnsrl,     0, w);
-    DISASM_OPIV_VXI_INSN(vnsra,     0, w);
-    DISASM_OPIV_VXI_INSN(vnclipu,   0, w);
-    DISASM_OPIV_VXI_INSN(vnclip,    0, w);
-
-    //0b11_0000
-    DISASM_OPIV_S___INSN(vwredsumu, 0);
-    DISASM_OPIV_S___INSN(vwredsum,  1);
-
-    //OPMVV/OPMVX
-    //0b00_0000
-    DISASM_OPIV_VX__INSN(vaaddu,    0);
-    DISASM_OPIV_VX__INSN(vaadd,     0);
-    DISASM_OPIV_VX__INSN(vasubu,    0);
-    DISASM_OPIV_VX__INSN(vasub,     0);
-
-    DISASM_OPIV_S___INSN(vredsum,   1);
-    DISASM_OPIV_S___INSN(vredand,   1);
-    DISASM_OPIV_S___INSN(vredor,    1);
-    DISASM_OPIV_S___INSN(vredxor,   1);
-    DISASM_OPIV_S___INSN(vredminu,  0);
-    DISASM_OPIV_S___INSN(vredmin,   1);
-    DISASM_OPIV_S___INSN(vredmaxu,  0);
-    DISASM_OPIV_S___INSN(vredmax,   1);
-    DISASM_OPIV__X__INSN(vslide1up,  1);
-    DISASM_OPIV__X__INSN(vslide1down,1);
-
-    //0b01_0000
-    //VWXUNARY0
-    DISASM_INSN("vmv.x.s", vmv_x_s, 0, {&xrd, &vs2});
-    DISASM_INSN("vcpop.m", vcpop_m, 0, {&xrd, &vs2, opt, &vm});
-    DISASM_INSN("vfirst.m", vfirst_m, 0, {&xrd, &vs2, opt, &vm});
-
-    //VRXUNARY0
-    DISASM_INSN("vmv.s.x", vmv_s_x, 0, {&vd, &xrs1});
-
-    //VXUNARY0
-    DEFINE_VECTOR_V(vzext_vf2);
-    DEFINE_VECTOR_V(vsext_vf2);
-    DEFINE_VECTOR_V(vzext_vf4);
-    DEFINE_VECTOR_V(vsext_vf4);
-    DEFINE_VECTOR_V(vzext_vf8);
-    DEFINE_VECTOR_V(vsext_vf8);
-
-    //VMUNARY0
-    DEFINE_VECTOR_V(vmsbf_m);
-    DEFINE_VECTOR_V(vmsof_m);
-    DEFINE_VECTOR_V(vmsif_m);
-    DEFINE_VECTOR_V(viota_m);
-    DISASM_INSN("vid.v", vid_v, 0, {&vd, opt, &vm});
-
-    DISASM_INSN("vid.v", vid_v, 0, {&vd, opt, &vm});
-
-    DISASM_INSN("vcompress.vm", vcompress_vm, 0, {&vd, &vs2, &vs1});
-
-    DISASM_OPIV_M___INSN(vmandn,    1);
-    DISASM_OPIV_M___INSN(vmand,     1);
-    DISASM_OPIV_M___INSN(vmor,      1);
-    DISASM_OPIV_M___INSN(vmxor,     1);
-    DISASM_OPIV_M___INSN(vmorn,     1);
-    DISASM_OPIV_M___INSN(vmnand,    1);
-    DISASM_OPIV_M___INSN(vmnor,     1);
-    DISASM_OPIV_M___INSN(vmxnor,    1);
-
-    //0b10_0000
-    DISASM_OPIV_VX__INSN(vdivu,     0);
-    DISASM_OPIV_VX__INSN(vdiv,      1);
-    DISASM_OPIV_VX__INSN(vremu,     0);
-    DISASM_OPIV_VX__INSN(vrem,      1);
-    DISASM_OPIV_VX__INSN(vmulhu,    0);
-    DISASM_OPIV_VX__INSN(vmul,      1);
-    DISASM_OPIV_VX__INSN(vmulhsu,   0);
-    DISASM_OPIV_VX__INSN(vmulh,     1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vmadd,     1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vnmsub,    1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vmacc,     1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vnmsac,    1);
-
-    //0b11_0000
-    DISASM_OPIV_VX__INSN(vwaddu,    0);
-    DISASM_OPIV_VX__INSN(vwadd,     1);
-    DISASM_OPIV_VX__INSN(vwsubu,    0);
-    DISASM_OPIV_VX__INSN(vwsub,     1);
-    DISASM_OPIV_W___INSN(vwaddu,    0);
-    DISASM_OPIV_W___INSN(vwadd,     1);
-    DISASM_OPIV_W___INSN(vwsubu,    0);
-    DISASM_OPIV_W___INSN(vwsub,     1);
-    DISASM_OPIV_VX__INSN(vwmulu,    0);
-    DISASM_OPIV_VX__INSN(vwmulsu,   0);
-    DISASM_OPIV_VX__INSN(vwmul,     1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vwmaccu,   0);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vwmacc,    1);
-    DISASM_OPIV_MULTIPLYADD__X__INSN(vwmaccus,  1);
-    DISASM_OPIV_MULTIPLYADD_VX__INSN(vwmaccsu,  0);
-
-    if (ext_enabled(EXT_ZVDOT4A)) {
-      DISASM_OPIV_VX__INSN(vdot4a,   0);
-      DISASM_OPIV_VX__INSN(vdot4au,  0);
-      DISASM_OPIV_VX__INSN(vdot4asu, 0);
-      DISASM_OPIV__X__INSN(vdot4aus, 0);
-    }
-
-    if (ext_enabled(EXT_ZVQWBDOTA8I) || ext_enabled(EXT_ZVQWBDOTA16I)) {
-      DEFINE_VECTOR_BDOTA(vqwbdotau_vv);
-      DEFINE_VECTOR_BDOTA(vqwbdotas_vv);
-    }
-
-    if (ext_enabled(EXT_ZVFQWBDOTA8F)) {
-      DEFINE_VECTOR_BDOTA(vfqwbdota_vv);
-      DEFINE_VECTOR_BDOTA(vfqwbdota_alt_vv);
-    }
-
-    if (ext_enabled(EXT_ZVFWBDOTA16BF)) {
-      DEFINE_VECTOR_BDOTA(vfwbdota_vv);
-    }
-
-    if (ext_enabled(EXT_ZVFBDOTA32F)) {
-      DEFINE_VECTOR_BDOTA(vfbdota_vv);
-    }
-
-    if (ext_enabled(EXT_ZVQWDOTA8I) || ext_enabled(EXT_ZVQWDOTA16I)) {
-      DEFINE_VECTOR_VV(vqwdotau_vv);
-      DEFINE_VECTOR_VV(vqwdotas_vv);
-    }
-
-    if (ext_enabled(EXT_ZVFQWDOTA8F)) {
-      DEFINE_VECTOR_VV(vfqwdota_vv);
-      DEFINE_VECTOR_VV(vfqwdota_alt_vv);
-    }
-
-    if (ext_enabled(EXT_ZVFWDOTA16BF)) {
-      DEFINE_VECTOR_VV(vfwdota_vv);
-    }
-
-    #undef DISASM_OPIV_VXI_INSN
-    #undef DISASM_OPIV_VX__INSN
-    #undef DISASM_OPIV__XI_INSN
-    #undef DISASM_OPIV_V___INSN
-    #undef DISASM_OPIV_S___INSN
-    #undef DISASM_OPIV_W___INSN
-    #undef DISASM_OPIV_M___INSN
-    #undef DISASM_OPIV__X__INSN
-    #undef DISASM_OPIV_VXIM_INSN
-    #undef DISASM_OPIV_VX_M_INSN
-
-    #define DISASM_OPIV_VF_INSN(name) \
-      DEFINE_VECTOR_VV(name##_vv); \
-      DEFINE_VECTOR_VF(name##_vf)
-
-    #define DISASM_OPIV_MULTIPLYADD_VF_INSN(name) \
-      DEFINE_VECTOR_MULTIPLYADD_VV(name##_vv); \
-      DEFINE_VECTOR_MULTIPLYADD_VF(name##_vf)
-
-    #define DISASM_OPIV_WF_INSN(name) \
-      DEFINE_VECTOR_VV(name##_wv); \
-      DEFINE_VECTOR_VF(name##_wf)
-
-    #define DISASM_OPIV_S__INSN(name) \
-      DEFINE_VECTOR_VV(name##_vs)
-
-    #define DISASM_OPIV__F_INSN(name) \
-      DEFINE_VECTOR_VF(name##_vf)
-
-    #define DISASM_VFUNARY0_INSN(name, suf) \
-      DEFINE_VECTOR_V(name##cvt_rtz_xu_f_##suf); \
-      DEFINE_VECTOR_V(name##cvt_rtz_x_f_##suf); \
-      DEFINE_VECTOR_V(name##cvt_xu_f_##suf); \
-      DEFINE_VECTOR_V(name##cvt_x_f_##suf); \
-      DEFINE_VECTOR_V(name##cvt_f_xu_##suf); \
-      DEFINE_VECTOR_V(name##cvt_f_x_##suf)
-
-    //OPFVV/OPFVF
-    //0b00_0000
-    DISASM_OPIV_VF_INSN(vfadd);
-    DISASM_OPIV_S__INSN(vfredusum);
-    DISASM_OPIV_VF_INSN(vfsub);
-    DISASM_OPIV_S__INSN(vfredosum);
-    DISASM_OPIV_VF_INSN(vfmin);
-    DISASM_OPIV_S__INSN(vfredmin);
-    DISASM_OPIV_VF_INSN(vfmax);
-    DISASM_OPIV_S__INSN(vfredmax);
-    DISASM_OPIV_VF_INSN(vfsgnj);
-    DISASM_OPIV_VF_INSN(vfsgnjn);
-    DISASM_OPIV_VF_INSN(vfsgnjx);
-    DISASM_INSN("vfmv.f.s", vfmv_f_s, 0, {&frd, &vs2});
-    DISASM_INSN("vfmv.s.f", vfmv_s_f, mask_vfmv_s_f, {&vd, &frs1});
-    DISASM_OPIV__F_INSN(vfslide1up);
-    DISASM_OPIV__F_INSN(vfslide1down);
-
-    //0b01_0000
-    DISASM_INSN("vfmerge.vfm", vfmerge_vfm, 0, {&vd, &vs2, &frs1, &v0});
-    DISASM_INSN("vfmv.v.f", vfmv_v_f, 0, {&vd, &frs1});
-    DISASM_OPIV_VF_INSN(vmfeq);
-    DISASM_OPIV_VF_INSN(vmfle);
-    DISASM_OPIV_VF_INSN(vmflt);
-    DISASM_OPIV_VF_INSN(vmfne);
-    DISASM_OPIV__F_INSN(vmfgt);
-    DISASM_OPIV__F_INSN(vmfge);
-
-    //0b10_0000
-    DISASM_OPIV_VF_INSN(vfdiv);
-    DISASM_OPIV__F_INSN(vfrdiv);
-
-    //vfunary0
-    DISASM_VFUNARY0_INSN(vf,  v);
-    DISASM_VFUNARY0_INSN(vfw, v);
-    DEFINE_VECTOR_V(vfwcvt_f_f_v);
-
-    DISASM_VFUNARY0_INSN(vfn, w);
-    DEFINE_VECTOR_V(vfncvt_f_f_w);
-    DEFINE_VECTOR_V(vfncvt_rod_f_f_w);
-
-    //vfunary1
-    DEFINE_VECTOR_V(vfsqrt_v);
-    DEFINE_VECTOR_V(vfrsqrt7_v);
-    DEFINE_VECTOR_V(vfrec7_v);
-    DEFINE_VECTOR_V(vfclass_v);
-
-    DISASM_OPIV_VF_INSN(vfmul);
-    DISASM_OPIV__F_INSN(vfrsub);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfmadd);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfnmadd);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfmsub);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfnmsub);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfmacc);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfnmacc);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfmsac);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfnmsac);
-
-    //0b11_0000
-    DISASM_OPIV_VF_INSN(vfwadd);
-    DISASM_OPIV_S__INSN(vfwredusum);
-    DISASM_OPIV_VF_INSN(vfwsub);
-    DISASM_OPIV_S__INSN(vfwredosum);
-    DISASM_OPIV_WF_INSN(vfwadd);
-    DISASM_OPIV_WF_INSN(vfwsub);
-    DISASM_OPIV_VF_INSN(vfwmul);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfwmacc);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfwnmacc);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfwmsac);
-    DISASM_OPIV_MULTIPLYADD_VF_INSN(vfwnmsac);
-
-    #undef DISASM_OPIV_VF_INSN
-    #undef DISASM_OPIV__F_INSN
-    #undef DISASM_OPIV_S__INSN
-    #undef DISASM_OPIV_W__INSN
-    #undef DISASM_VFUNARY0_INSN
-  }
-
-  if (ext_enabled(EXT_ZVFOFP4MIN)) {
-    DEFINE_VECTOR_V(vfext_vf2);
-  }
-
-  if (ext_enabled(EXT_ZVFOFP8MIN)) {
-    DEFINE_VECTOR_V(vfncvt_f_f_q);
-    DEFINE_VECTOR_V(vfncvt_sat_f_f_q);
-    DEFINE_VECTOR_V(vfncvtbf16_sat_f_f_w);
-  }
-
-  if (ext_enabled(EXT_ZVFBFMIN)) {
-    DEFINE_VECTOR_V(vfncvtbf16_f_f_w);
-    DEFINE_VECTOR_V(vfwcvtbf16_f_f_v);
-  }
-
-  if (ext_enabled(EXT_ZVFBFWMA)) {
-    DEFINE_VECTOR_MULTIPLYADD_VV(vfwmaccbf16_vv);
-    DEFINE_VECTOR_MULTIPLYADD_VF(vfwmaccbf16_vf);
-  }
-
-  if (ext_enabled(EXT_ZMMUL)) {
-    DEFINE_RTYPE(mul);
-    DEFINE_RTYPE(mulh);
-    DEFINE_RTYPE(mulhu);
-    DEFINE_RTYPE(mulhsu);
-
-    if (xlen_eq(64))
-      DEFINE_RTYPE(mulw);
-  }
-
-  if (ext_enabled(EXT_ZICBOM)) {
-    DISASM_INSN("cbo.clean", cbo_clean, 0, {&base_only_address});
-    DISASM_INSN("cbo.flush", cbo_flush, 0, {&base_only_address});
-    DISASM_INSN("cbo.inval", cbo_inval, 0, {&base_only_address});
-  }
-
-  if (ext_enabled(EXT_ZICBOZ)) {
-    DISASM_INSN("cbo.zero", cbo_zero, 0, {&base_only_address});
-  }
-
-  if (ext_enabled(EXT_ZICOND)) {
-    DEFINE_RTYPE(czero_eqz);
-    DEFINE_RTYPE(czero_nez);
-  }
-
-  if (ext_enabled(EXT_ZIMOP)) {
-    #define DISASM_MOP_R(name, rs1, rd) \
-      add_insn(new disasm_insn_t(#name, match_##name | (rs1 << 15) | (rd << 7), \
-                                        0xFFFFFFFF, {&xrd, &xrs1}));
-
-    #define DISASM_MOP_RR(name, rs1, rd, rs2) \
-      add_insn(new disasm_insn_t(#name, match_##name | (rs1 << 15) | (rd << 7) | (rs2 << 20), \
-                                        0xFFFFFFFF, {&xrd, &xrs1, &xrs2}));
-    DEFINE_R1TYPE(mop_r_0);
-    DEFINE_R1TYPE(mop_r_1);
-    DEFINE_R1TYPE(mop_r_2);
-    DEFINE_R1TYPE(mop_r_3);
-    DEFINE_R1TYPE(mop_r_4);
-    DEFINE_R1TYPE(mop_r_5);
-    DEFINE_R1TYPE(mop_r_6);
-    DEFINE_R1TYPE(mop_r_7);
-    DEFINE_R1TYPE(mop_r_8);
-    DEFINE_R1TYPE(mop_r_9);
-    DEFINE_R1TYPE(mop_r_10);
-    DEFINE_R1TYPE(mop_r_11);
-    DEFINE_R1TYPE(mop_r_12);
-    DEFINE_R1TYPE(mop_r_13);
-    DEFINE_R1TYPE(mop_r_14);
-    DEFINE_R1TYPE(mop_r_15);
-    DEFINE_R1TYPE(mop_r_16);
-    DEFINE_R1TYPE(mop_r_17);
-    DEFINE_R1TYPE(mop_r_18);
-    DEFINE_R1TYPE(mop_r_19);
-    DEFINE_R1TYPE(mop_r_20);
-    DEFINE_R1TYPE(mop_r_21);
-    DEFINE_R1TYPE(mop_r_22);
-    DEFINE_R1TYPE(mop_r_23);
-    DEFINE_R1TYPE(mop_r_24);
-    DEFINE_R1TYPE(mop_r_25);
-    DEFINE_R1TYPE(mop_r_26);
-    DEFINE_R1TYPE(mop_r_27);
-    if (!ext_enabled_strict(EXT_ZICFISS)) {
-      DEFINE_R1TYPE(mop_r_28);
-    } else {
-      // Add code points of mop_r_28 not used by Zicfiss
-      for (unsigned rd_val = 0; rd_val <= 31; ++rd_val)
-        for (unsigned rs1_val = 0; rs1_val <= 31; ++rs1_val)
-          if ((rd_val != 0 && rs1_val !=0) || (rd_val == 0 && !(rs1_val == 1 || rs1_val == 5)))
-            DISASM_MOP_R(mop_r_28, rs1_val, rd_val);
-    }
-    DEFINE_R1TYPE(mop_r_29);
-    DEFINE_R1TYPE(mop_r_30);
-    DEFINE_R1TYPE(mop_r_31);
-    DEFINE_RTYPE(mop_rr_0);
-    DEFINE_RTYPE(mop_rr_1);
-    DEFINE_RTYPE(mop_rr_2);
-    DEFINE_RTYPE(mop_rr_3);
-    DEFINE_RTYPE(mop_rr_4);
-    DEFINE_RTYPE(mop_rr_5);
-    DEFINE_RTYPE(mop_rr_6);
-    if (!ext_enabled_strict(EXT_ZICFISS)) {
-      DEFINE_RTYPE(mop_rr_7);
-    } else {
-      // Add code points of mop_rr_7 not used by Zicfiss
-      for (unsigned rd_val = 0; rd_val <= 31; ++rd_val)
-        for (unsigned rs1_val = 0; rs1_val <= 31; ++rs1_val)
-          for (unsigned rs2_val = 0; rs2_val <= 31; ++rs2_val)
-            if ((rs2_val != 1 && rs2_val != 5) || rd_val != 0 || rs1_val != 0)
-              DISASM_MOP_RR(mop_rr_7, rs1_val, rd_val, rs2_val);
-    }
-  }
-
-  if (ext_enabled(EXT_ZCMOP)) {
-    if (!ext_enabled_strict(EXT_ZICFISS))
-      DISASM_INSN("c.mop.1", c_mop_1, 0, {});
-    DISASM_INSN("c.mop.3", c_mop_3, 0, {});
-    if (!ext_enabled_strict(EXT_ZICFISS))
-      DISASM_INSN("c.mop.5", c_mop_5, 0, {});
-    DISASM_INSN("c.mop.7", c_mop_7, 0, {});
-    DISASM_INSN("c.mop.9", c_mop_9, 0, {});
-    DISASM_INSN("c.mop.11", c_mop_11, 0, {});
-    DISASM_INSN("c.mop.13", c_mop_13, 0, {});
-    DISASM_INSN("c.mop.15", c_mop_15, 0, {});
-  }
-
-  if ((ext_enabled(EXT_ZKND) || ext_enabled(EXT_ZKNE)) && xlen_eq(64)) {
-    DISASM_INSN("aes64ks1i", aes64ks1i, 0, {&xrd, &xrs1, &rcon});
-    DEFINE_RTYPE(aes64ks2);
-  }
-
-  if (ext_enabled(EXT_ZKND)) {
-    if (xlen_eq(64)) {
-      DEFINE_RTYPE(aes64ds);
-      DEFINE_RTYPE(aes64dsm);
-      DEFINE_R1TYPE(aes64im);
-    }
-
-    if (xlen_eq(32)) {
-      DISASM_INSN("aes32dsi", aes32dsi, 0, {&xrd, &xrs1, &xrs2, &bs});
-      DISASM_INSN("aes32dsmi", aes32dsmi, 0, {&xrd, &xrs1, &xrs2, &bs});
-    }
-  }
-
-  if (ext_enabled(EXT_ZKNE)) {
-    if (xlen_eq(64)) {
-      DEFINE_RTYPE(aes64es);
-      DEFINE_RTYPE(aes64esm);
-    }
-
-    if (xlen_eq(32)) {
-      DISASM_INSN("aes32esi", aes32esi, 0, {&xrd, &xrs1, &xrs2, &bs});
-      DISASM_INSN("aes32esmi", aes32esmi, 0, {&xrd, &xrs1, &xrs2, &bs});
-    }
-  }
-
-  if (ext_enabled(EXT_ZKNH)) {
-    DEFINE_R1TYPE(sha256sig0);
-    DEFINE_R1TYPE(sha256sig1);
-    DEFINE_R1TYPE(sha256sum0);
-    DEFINE_R1TYPE(sha256sum1);
-
-    if (xlen_eq(64)) {
-      DEFINE_R1TYPE(sha512sig0);
-      DEFINE_R1TYPE(sha512sig1);
-      DEFINE_R1TYPE(sha512sum0);
-      DEFINE_R1TYPE(sha512sum1);
-    }
-
-    if (xlen_eq(32)) {
-      DEFINE_RTYPE(sha512sig0h);
-      DEFINE_RTYPE(sha512sig0l);
-      DEFINE_RTYPE(sha512sig1h);
-      DEFINE_RTYPE(sha512sig1l);
-      DEFINE_RTYPE(sha512sum0r);
-      DEFINE_RTYPE(sha512sum1r);
-    }
-  }
-
-  if (ext_enabled(EXT_ZKSED)) {
-    DISASM_INSN("sm4ed", sm4ed, 0, {&xrd, &xrs1, &xrs2, &bs});
-    DISASM_INSN("sm4ks", sm4ks, 0, {&xrd, &xrs1, &xrs2, &bs});
-  }
-
-  if (ext_enabled(EXT_ZKSH)) {
-    DEFINE_R1TYPE(sm3p0);
-    DEFINE_R1TYPE(sm3p1);
-  }
-
-  if (ext_enabled(EXT_ZVABD)) {
-    DEFINE_VECTOR_VV(vabd_vv);
-    DEFINE_VECTOR_VX(vabd_vx);
-    DEFINE_VECTOR_VV(vabdu_vv);
-    DEFINE_VECTOR_VX(vabdu_vx);
-    DEFINE_VECTOR_VV(vwabda_vv);
-    DEFINE_VECTOR_VX(vwabda_vx);
-    DEFINE_VECTOR_VV(vwabdau_vv);
-    DEFINE_VECTOR_VX(vwabdau_vx);
-  }
-
-  if (ext_enabled(EXT_ZVZIP)) {
-    DEFINE_VECTOR_VV(vzip_vv);
-    DEFINE_VECTOR_V(vunzipe_v);
-    DEFINE_VECTOR_V(vunzipo_v);
-    DEFINE_VECTOR_VV(vpaire_vv);
-    DEFINE_VECTOR_VV(vpairo_vv);
-  }
-
-#define DEFINE_VECTOR_VIU_ZIMM6(code) \
-  add_vector_viu_z6_insn(this, #code, match_##code, mask_##code)
-#define DISASM_VECTOR_VV_VX(name) \
-  DEFINE_VECTOR_VV(name##_vv); \
-  DEFINE_VECTOR_VX(name##_vx)
-#define DISASM_VECTOR_VV_VX_VIU(name) \
-  DEFINE_VECTOR_VV(name##_vv); \
-  DEFINE_VECTOR_VX(name##_vx); \
-  DEFINE_VECTOR_VIU(name##_vi)
-#define DISASM_VECTOR_VV_VX_VIU_ZIMM6(name) \
-  DEFINE_VECTOR_VV(name##_vv); \
-  DEFINE_VECTOR_VX(name##_vx); \
-  DEFINE_VECTOR_VIU_ZIMM6(name##_vi)
-
-  if (ext_enabled(EXT_ZVKB)) {
-    DISASM_VECTOR_VV_VX(vandn);
-    DEFINE_VECTOR_V(vbrev8_v);
-    DEFINE_VECTOR_V(vrev8_v);
-    DISASM_VECTOR_VV_VX(vrol);
-    DISASM_VECTOR_VV_VX_VIU_ZIMM6(vror);
-  }
-
-  if (ext_enabled(EXT_ZVBB)) {
-    DEFINE_VECTOR_V(vbrev_v);
-    DEFINE_VECTOR_V(vclz_v);
-    DEFINE_VECTOR_V(vctz_v);
-    DEFINE_VECTOR_V(vcpop_v);
-    DISASM_VECTOR_VV_VX_VIU(vwsll);
-  }
-
-#undef DEFINE_VECTOR_VIU_ZIMM6
-#undef DISASM_VECTOR_VV_VX
-#undef DISASM_VECTOR_VV_VX_VIU
-#undef DISASM_VECTOR_VV_VX_VIU_ZIMM6
-
-  if (ext_enabled(EXT_ZVBC)) {
-#define DISASM_VECTOR_VV_VX(name) \
-    DEFINE_VECTOR_VV(name##_vv); \
-    DEFINE_VECTOR_VX(name##_vx)
-
-    DISASM_VECTOR_VV_VX(vclmul);
-    DISASM_VECTOR_VV_VX(vclmulh);
-
-#undef DISASM_VECTOR_VV_VX
-  }
-
-  if (ext_enabled(EXT_ZVKG)) {
-    // Despite its suffix, the vgmul.vv instruction
-    // is really ".v", with the form "vgmul.vv vd, vs2".
-    DEFINE_VECTOR_V(vgmul_vv);
-    DEFINE_VECTOR_VV(vghsh_vv);
-  }
-
-  if (ext_enabled(EXT_ZVKNED)) {
-    // Despite their suffixes, the vaes*.{vv,vs} instructions
-    // are really ".v", with the form "<op>.{vv,vs} vd, vs2".
-#define DISASM_VECTOR_VV_VS(name) \
-    DEFINE_VECTOR_V(name##_vv); \
-    DEFINE_VECTOR_V(name##_vs)
-
-    DISASM_VECTOR_VV_VS(vaesdm);
-    DISASM_VECTOR_VV_VS(vaesdf);
-    DISASM_VECTOR_VV_VS(vaesem);
-    DISASM_VECTOR_VV_VS(vaesef);
-
-    DEFINE_VECTOR_V(vaesz_vs);
-    DEFINE_VECTOR_VIU(vaeskf1_vi);
-    DEFINE_VECTOR_VIU(vaeskf2_vi);
-#undef DISASM_VECTOR_VV_VS
-  }
-
-  if (ext_enabled(EXT_ZVKNHA) || ext_enabled(EXT_ZVKNHB)) {
-    DEFINE_VECTOR_VV(vsha2ms_vv);
-    DEFINE_VECTOR_VV(vsha2ch_vv);
-    DEFINE_VECTOR_VV(vsha2cl_vv);
-  }
-
-  if (ext_enabled(EXT_ZVKSED)) {
-    DEFINE_VECTOR_VIU(vsm4k_vi);
-    // Despite their suffixes, the vsm4r.{vv,vs} instructions
-    // are really ".v", with the form "vsm4r.{vv,vs} vd, vs2".
-    DEFINE_VECTOR_V(vsm4r_vv);
-    DEFINE_VECTOR_V(vsm4r_vs);
-  }
-
-  if (ext_enabled(EXT_ZVKSH)) {
-    DEFINE_VECTOR_VIU(vsm3c_vi);
-    DEFINE_VECTOR_VV(vsm3me_vv);
-  }
-
-  if (ext_enabled(EXT_ZALASR)) {
-    // A load-acquire/store-release with both aq and rl set is <name>.aqrl.
-    #define DEFINE_ZALASR(name, code, ...) \
-      add_insn(new disasm_insn_t(name ".aqrl", match_##code | (0x3 << 25), mask_##code | (0x3 << 25), __VA_ARGS__)); \
-      DISASM_INSN(#code, code, 0, __VA_ARGS__)
-    DEFINE_ZALASR("lb", lb_aq, {&xrd, &base_only_address});
-    DEFINE_ZALASR("lh", lh_aq, {&xrd, &base_only_address});
-    DEFINE_ZALASR("lw", lw_aq, {&xrd, &base_only_address});
-    DEFINE_ZALASR("sb", sb_rl, {&xrs2, &base_only_address});
-    DEFINE_ZALASR("sh", sh_rl, {&xrs2, &base_only_address});
-    DEFINE_ZALASR("sw", sw_rl, {&xrs2, &base_only_address});
-    if (xlen_eq(64)) {
-      DEFINE_ZALASR("ld", ld_aq, {&xrd, &base_only_address});
-      DEFINE_ZALASR("sd", sd_rl, {&xrs2, &base_only_address});
-    }
-    #undef DEFINE_ZALASR
-  }
-
-  if (ext_enabled(EXT_ZICFISS)) {
-    DISASM_INSN("sspush", sspush_x1, 0, {&xrs2});
-    DISASM_INSN("sspush", sspush_x5, 0, {&xrs2});
-    DISASM_INSN("sspopchk", sspopchk_x1, 0, {&xrs1});
-    DISASM_INSN("sspopchk", sspopchk_x5, 0, {&xrs1});
-    DISASM_INSN("ssrdp", ssrdp, 0, {&xrd});
-    DEFINE_XAMO(ssamoswap_w);
-
-    if (xlen_eq(64))
-      DEFINE_XAMO(ssamoswap_d)
-
-    if (ext_enabled(EXT_ZCA)) {
-      DISASM_INSN("c.sspush", c_sspush_x1, 0, {&rvc_ra});
-      DISASM_INSN("c.sspopchk", c_sspopchk_x5, 0, {&rvc_t0});
-    }
-  }
-
-  // P-extension (Packed SIMD) instructions
-  if (ext_enabled('P')) {
-    // R-type instructions (rd, rs1, rs2) - RV32 only (share opcode with RV64 packed-word)
-    if (xlen_eq(32)) {
-      DEFINE_RTYPE(aadd);
-      DEFINE_RTYPE(aaddu);
-      DEFINE_RTYPE(asub);
-      DEFINE_RTYPE(asubu);
-      DEFINE_RTYPE(mseq);
-      DEFINE_RTYPE(mslt);
-      DEFINE_RTYPE(msltu);
-    }
-    // RV32/RV64 common instructions
-    DEFINE_RTYPE_PAIR(addd);
-    DEFINE_RTYPE_PAIR(subd);
-    DEFINE_RTYPE(merge);
-    DEFINE_RTYPE(mvm);
-    DEFINE_RTYPE(mvmn);
-    // Type 2: rs1p - Narrowing instructions (rd normal, rs1p is pair, rs2 normal/scalar)
-    DEFINE_RTYPE_RS1P(nclip);
-    DEFINE_RTYPE_RS1P(nclipr);
-    DEFINE_RTYPE_RS1P(nclipu);
-    DEFINE_RTYPE_RS1P(nclipru);
-    DEFINE_RTYPE_RS1P(nsra);
-    DEFINE_RTYPE_RS1P(nsrar);
-    DEFINE_RTYPE_RS1P(nsrl);
-    // RV32-only instructions (share opcode with RV64 packed-word)
-    if (xlen_eq(32)) {
-      DEFINE_RTYPE(sadd);
-      DEFINE_RTYPE(saddu);
-      DEFINE_RTYPE(ssub);
-      DEFINE_RTYPE(ssubu);
-      DEFINE_RTYPE(ssh1sadd);
-      DEFINE_RTYPE(ssha);
-      DEFINE_RTYPE(sshar);
-      DEFINE_RTYPE(sshl);
-      DEFINE_RTYPE(sshlr);
-    }
-    DEFINE_RTYPE_PAIR(sha);
-    DEFINE_RTYPE_PAIR(shar);
-    DEFINE_RTYPE(slx);
-    DEFINE_RTYPE(srx);
-    // Type 1: rdp - Widening instructions (rdp is pair, rs1/rs2 normal)
-    DEFINE_RTYPE_RDP(wadd);
-    DEFINE_RTYPE_RDP(wadda);
-    DEFINE_RTYPE_RDP(waddu);
-    DEFINE_RTYPE_RDP(waddau);
-    DEFINE_RTYPE_RDP(wsub);
-    DEFINE_RTYPE_RDP(wsuba);
-    DEFINE_RTYPE_RDP(wsubu);
-    DEFINE_RTYPE_RDP(wsubau);
-    DEFINE_RTYPE_RDP(wsll);
-    DEFINE_RTYPE_RDP(wsla);
-    DEFINE_RTYPE_RDP(wmul);
-    DEFINE_RTYPE_RDP(wmulu);
-    DEFINE_RTYPE_RDP(wmulsu);
-    DEFINE_RTYPE_RDP(wmacc);
-    DEFINE_RTYPE_RDP(wmaccu);
-    DEFINE_RTYPE_RDP(wmaccsu);
-
-    // R-type mac/mul instructions with element selection (RV32 only - share opcode with RV64 packed-word)
-    if (xlen_eq(32)) {
-      DEFINE_RTYPE(macc_h00);
-      DEFINE_RTYPE(macc_h01);
-      DEFINE_RTYPE(macc_h11);
-      DEFINE_RTYPE(maccu_h00);
-      DEFINE_RTYPE(maccu_h01);
-      DEFINE_RTYPE(maccu_h11);
-      DEFINE_RTYPE(maccsu_h00);
-      DEFINE_RTYPE(maccsu_h11);
-      DEFINE_RTYPE(mul_h00);
-      DEFINE_RTYPE(mul_h01);
-      DEFINE_RTYPE(mul_h11);
-      DEFINE_RTYPE(mulu_h00);
-      DEFINE_RTYPE(mulu_h01);
-      DEFINE_RTYPE(mulu_h11);
-      DEFINE_RTYPE(mulsu_h00);
-      DEFINE_RTYPE(mulsu_h11);
-      DEFINE_RTYPE(mulh_h0);
-      DEFINE_RTYPE(mulh_h1);
-      DEFINE_RTYPE(mulhsu_h0);
-      DEFINE_RTYPE(mulhsu_h1);
-      DEFINE_RTYPE(mulhr);
-      DEFINE_RTYPE(mulhru);
-      DEFINE_RTYPE(mulhrsu);
-      DEFINE_RTYPE(mulq);
-      DEFINE_RTYPE(mulqr);
-      DEFINE_RTYPE(mhacc);
-      DEFINE_RTYPE(mhaccu);
-      DEFINE_RTYPE(mhaccsu);
-      DEFINE_RTYPE(mhacc_h0);
-      DEFINE_RTYPE(mhacc_h1);
-      DEFINE_RTYPE(mhaccsu_h0);
-      DEFINE_RTYPE(mhaccsu_h1);
-      DEFINE_RTYPE(mhracc);
-      DEFINE_RTYPE(mhraccu);
-      DEFINE_RTYPE(mhraccsu);
-      DEFINE_RTYPE(mqacc_h00);
-      DEFINE_RTYPE(mqacc_h01);
-      DEFINE_RTYPE(mqacc_h11);
-      DEFINE_RTYPE(mqracc_h00);
-      DEFINE_RTYPE(mqracc_h01);
-      DEFINE_RTYPE(mqracc_h11);
-    }
-
-    // R1-type instructions (rd, rs1) - unary ops
-    DEFINE_R1TYPE(abs);
-    DEFINE_R1TYPE(cls);
-    if (xlen_eq(64)) {
-      DEFINE_R1TYPE(rev);
-      DEFINE_R1TYPE(rev16);
-    } else {
-      add_insn(new disasm_insn_t("rev", match_rev_rv32, mask_rev_rv32, {&xrd, &xrs1}));
-    }
-
-    // I-type shift instructions (rd, rs1, shamt)
-    DISASM_INSN("nclipi", nclipi, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nclipiu", nclipiu, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nclipri", nclipri, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nclipriu", nclipriu, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nsrai", nsrai, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nsrari", nsrari, 0, {&xrd, &xrs1, &shamtd});
-    DISASM_INSN("nsrli", nsrli, 0, {&xrd, &xrs1, &shamtd});
-    // sslai shares opcode with psslai_w on RV64
-    if (xlen_eq(32)) {
-      DISASM_INSN("sslai", sslai, 0, {&xrd, &xrs1, &shamt});
-    }
-    DISASM_INSN("wslli", wslli, 0, {&xrd, &xrs1, &shamt});
-    DISASM_INSN("wslai", wslai, 0, {&xrd, &xrs1, &shamt});
-    if (xlen_eq(64)) {
-      DISASM_INSN("sati", sati, 0, {&xrd, &xrs1, &shamt});
-      DISASM_INSN("usati", usati, 0, {&xrd, &xrs1, &shamt});
-      DISASM_INSN("srari", srari, 0, {&xrd, &xrs1, &shamt});
-    } else {
-      DISASM_INSN("sati", sati_rv32, 0, {&xrd, &xrs1, &shamt});
-      DISASM_INSN("usati", usati_rv32, 0, {&xrd, &xrs1, &shamt});
-      DISASM_INSN("srari", srari_rv32, 0, {&xrd, &xrs1, &shamt});
-    }
-
-    // Packed R-type instructions (rd, rs1, rs2) - RV32/RV64 common
-    DEFINE_RTYPE(paadd_b);
-    DEFINE_RTYPE(paadd_h);
-    // Type 4: rdp + rs1p + rs2p - Doubleword pair-to-pair ops
-    DEFINE_RTYPE_PAIR(paadd_db);
-    DEFINE_RTYPE_PAIR(paadd_dh);
-    DEFINE_RTYPE_PAIR(paadd_dw);
-    DEFINE_RTYPE(paaddu_b);
-    DEFINE_RTYPE(paaddu_h);
-    DEFINE_RTYPE_PAIR(paaddu_db);
-    DEFINE_RTYPE_PAIR(paaddu_dh);
-    DEFINE_RTYPE_PAIR(paaddu_dw);
-    DEFINE_RTYPE(paas_hx);
-    DEFINE_RTYPE_PAIR(paas_dhx);
-    DEFINE_RTYPE(pabd_b);
-    DEFINE_RTYPE(pabd_h);
-    DEFINE_RTYPE_PAIR(pabd_db);
-    DEFINE_RTYPE_PAIR(pabd_dh);
-    DEFINE_RTYPE(pabdu_b);
-    DEFINE_RTYPE(pabdu_h);
-    DEFINE_RTYPE_PAIR(pabdu_db);
-    DEFINE_RTYPE_PAIR(pabdu_dh);
-    DEFINE_RTYPE(pabdsumu_b);
-    DEFINE_RTYPE(pabdsumau_b);
-    DEFINE_RTYPE(padd_b);
-    DEFINE_RTYPE(padd_h);
-    DEFINE_RTYPE(padd_bs);
-    DEFINE_RTYPE(padd_hs);
-    DEFINE_RTYPE_PAIR(padd_db);
-    DEFINE_RTYPE_PAIR(padd_dh);
-    DEFINE_RTYPE_PAIR(padd_dw);
-    // Type 3: rdp + rs1p - Doubleword with scalar rs2
-    DEFINE_RTYPE_RDP_RS1P(padd_dbs);
-    DEFINE_RTYPE_RDP_RS1P(padd_dhs);
-    DEFINE_RTYPE_RDP_RS1P(padd_dws);
-    DEFINE_RTYPE(pasub_b);
-    DEFINE_RTYPE(pasub_h);
-    DEFINE_RTYPE_PAIR(pasub_db);
-    DEFINE_RTYPE_PAIR(pasub_dh);
-    DEFINE_RTYPE_PAIR(pasub_dw);
-    DEFINE_RTYPE(pasubu_b);
-    DEFINE_RTYPE(pasubu_h);
-    DEFINE_RTYPE_PAIR(pasubu_db);
-    DEFINE_RTYPE_PAIR(pasubu_dh);
-    DEFINE_RTYPE_PAIR(pasubu_dw);
-    DEFINE_RTYPE(pasa_hx);
-    DEFINE_RTYPE_PAIR(pasa_dhx);
-    DEFINE_RTYPE(pas_hx);
-    DEFINE_RTYPE_PAIR(pas_dhx);
-    DEFINE_RTYPE(psadd_b);
-    DEFINE_RTYPE(psadd_h);
-    DEFINE_RTYPE_PAIR(psadd_db);
-    DEFINE_RTYPE_PAIR(psadd_dh);
-    DEFINE_RTYPE_PAIR(psadd_dw);
-    DEFINE_RTYPE(psaddu_b);
-    DEFINE_RTYPE(psaddu_h);
-    DEFINE_RTYPE_PAIR(psaddu_db);
-    DEFINE_RTYPE_PAIR(psaddu_dh);
-    DEFINE_RTYPE_PAIR(psaddu_dw);
-    DEFINE_RTYPE(psub_b);
-    DEFINE_RTYPE(psub_h);
-    DEFINE_RTYPE_PAIR(psub_db);
-    DEFINE_RTYPE_PAIR(psub_dh);
-    DEFINE_RTYPE_PAIR(psub_dw);
-    DEFINE_RTYPE(pssub_b);
-    DEFINE_RTYPE(pssub_h);
-    DEFINE_RTYPE_PAIR(pssub_db);
-    DEFINE_RTYPE_PAIR(pssub_dh);
-    DEFINE_RTYPE_PAIR(pssub_dw);
-    DEFINE_RTYPE(pssubu_b);
-    DEFINE_RTYPE(pssubu_h);
-    DEFINE_RTYPE_PAIR(pssubu_db);
-    DEFINE_RTYPE_PAIR(pssubu_dh);
-    DEFINE_RTYPE_PAIR(pssubu_dw);
-    DEFINE_RTYPE(psa_hx);
-    DEFINE_RTYPE_PAIR(psa_dhx);
-    DEFINE_RTYPE(psas_hx);
-    DEFINE_RTYPE_PAIR(psas_dhx);
-    DEFINE_RTYPE(pssa_hx);
-    DEFINE_RTYPE_PAIR(pssa_dhx);
-    DEFINE_RTYPE(pmax_b);
-    DEFINE_RTYPE(pmax_h);
-    DEFINE_RTYPE_PAIR(pmax_db);
-    DEFINE_RTYPE_PAIR(pmax_dh);
-    DEFINE_RTYPE_PAIR(pmax_dw);
-    DEFINE_RTYPE(pmaxu_b);
-    DEFINE_RTYPE(pmaxu_h);
-    DEFINE_RTYPE_PAIR(pmaxu_db);
-    DEFINE_RTYPE_PAIR(pmaxu_dh);
-    DEFINE_RTYPE_PAIR(pmaxu_dw);
-    DEFINE_RTYPE(pmin_b);
-    DEFINE_RTYPE(pmin_h);
-    DEFINE_RTYPE_PAIR(pmin_db);
-    DEFINE_RTYPE_PAIR(pmin_dh);
-    DEFINE_RTYPE_PAIR(pmin_dw);
-    DEFINE_RTYPE(pminu_b);
-    DEFINE_RTYPE(pminu_h);
-    DEFINE_RTYPE_PAIR(pminu_db);
-    DEFINE_RTYPE_PAIR(pminu_dh);
-    DEFINE_RTYPE_PAIR(pminu_dw);
-    DEFINE_RTYPE(pmseq_b);
-    DEFINE_RTYPE(pmseq_h);
-    DEFINE_RTYPE_PAIR(pmseq_db);
-    DEFINE_RTYPE_PAIR(pmseq_dh);
-    DEFINE_RTYPE_PAIR(pmseq_dw);
-    DEFINE_RTYPE(pmslt_b);
-    DEFINE_RTYPE(pmslt_h);
-    DEFINE_RTYPE_PAIR(pmslt_db);
-    DEFINE_RTYPE_PAIR(pmslt_dh);
-    DEFINE_RTYPE_PAIR(pmslt_dw);
-    DEFINE_RTYPE(pmsltu_b);
-    DEFINE_RTYPE(pmsltu_h);
-    DEFINE_RTYPE_PAIR(pmsltu_db);
-    DEFINE_RTYPE_PAIR(pmsltu_dh);
-    DEFINE_RTYPE_PAIR(pmsltu_dw);
-    DEFINE_RTYPE(psll_bs);
-    DEFINE_RTYPE(psll_hs);
-    // Type 3: rdp + rs1p - Doubleword shift with scalar rs2
-    DEFINE_RTYPE_RDP_RS1P(psll_dbs);
-    DEFINE_RTYPE_RDP_RS1P(psll_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psll_dws);
-    DEFINE_RTYPE(psra_bs);
-    DEFINE_RTYPE(psra_hs);
-    DEFINE_RTYPE_RDP_RS1P(psra_dbs);
-    DEFINE_RTYPE_RDP_RS1P(psra_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psra_dws);
-    DEFINE_RTYPE(psrl_bs);
-    DEFINE_RTYPE(psrl_hs);
-    DEFINE_RTYPE_RDP_RS1P(psrl_dbs);
-    DEFINE_RTYPE_RDP_RS1P(psrl_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psrl_dws);
-    DEFINE_RTYPE(pssha_hs);
-    DEFINE_RTYPE_RDP_RS1P(pssha_dhs);
-    DEFINE_RTYPE_RDP_RS1P(pssha_dws);
-    DEFINE_RTYPE(psshar_hs);
-    DEFINE_RTYPE_RDP_RS1P(psshar_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psshar_dws);
-    DEFINE_RTYPE(psshl_hs);
-    DEFINE_RTYPE_RDP_RS1P(psshl_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psshl_dws);
-    DEFINE_RTYPE(psshlr_hs);
-    DEFINE_RTYPE_RDP_RS1P(psshlr_dhs);
-    DEFINE_RTYPE_RDP_RS1P(psshlr_dws);
-    DEFINE_RTYPE(psh1add_h);
-    DEFINE_RTYPE_PAIR(psh1add_dh);
-    DEFINE_RTYPE_PAIR(psh1add_dw);
-    DEFINE_RTYPE(pssh1sadd_h);
-    DEFINE_RTYPE_PAIR(pssh1sadd_dh);
-    DEFINE_RTYPE_PAIR(pssh1sadd_dw);
-    // Type 2: rs1p - Narrowing with scalar rs2
-    DEFINE_RTYPE_RS1P(pnclip_bs);
-    DEFINE_RTYPE_RS1P(pnclip_hs);
-    DEFINE_RTYPE_RS1P(pnclipr_bs);
-    DEFINE_RTYPE_RS1P(pnclipr_hs);
-    DEFINE_RTYPE_RS1P(pnclipu_bs);
-    DEFINE_RTYPE_RS1P(pnclipu_hs);
-    DEFINE_RTYPE_RS1P(pnclipru_bs);
-    DEFINE_RTYPE_RS1P(pnclipru_hs);
-    DEFINE_RTYPE_RS1P(pnsra_bs);
-    DEFINE_RTYPE_RS1P(pnsra_hs);
-    DEFINE_RTYPE_RS1P(pnsrar_bs);
-    DEFINE_RTYPE_RS1P(pnsrar_hs);
-    DEFINE_RTYPE_RS1P(pnsrl_bs);
-    DEFINE_RTYPE_RS1P(pnsrl_hs);
-    // Type 1: rdp - Widening with scalar rs2
-    DEFINE_RTYPE_RDP(pwsll_bs);
-    DEFINE_RTYPE_RDP(pwsll_hs);
-    DEFINE_RTYPE_RDP(pwsla_bs);
-    DEFINE_RTYPE_RDP(pwsla_hs);
-    DEFINE_RTYPE(ppaire_b);
-    DEFINE_RTYPE(ppaire_h);
-    DEFINE_RTYPE_PAIR(ppaire_db);
-    DEFINE_RTYPE_PAIR(ppaire_dh);
-    DEFINE_RTYPE(ppaireo_b);
-    DEFINE_RTYPE(ppaireo_h);
-    DEFINE_RTYPE_PAIR(ppaireo_db);
-    DEFINE_RTYPE_PAIR(ppaireo_dh);
-    DEFINE_RTYPE(ppairo_b);
-    DEFINE_RTYPE(ppairo_h);
-    DEFINE_RTYPE_PAIR(ppairo_db);
-    DEFINE_RTYPE_PAIR(ppairo_dh);
-    DEFINE_RTYPE(ppairoe_b);
-    DEFINE_RTYPE(ppairoe_h);
-    DEFINE_RTYPE_PAIR(ppairoe_db);
-    DEFINE_RTYPE_PAIR(ppairoe_dh);
-    DEFINE_RTYPE(predsum_bs);
-    DEFINE_RTYPE(predsum_hs);
-    // Type 2: rs1p - Reduction sum (rd normal, rs1p is pair)
-    DEFINE_RTYPE_RS1P(predsum_dbs);
-    DEFINE_RTYPE_RS1P(predsum_dhs);
-    DEFINE_RTYPE(predsumu_bs);
-    DEFINE_RTYPE(predsumu_hs);
-    DEFINE_RTYPE_RS1P(predsumu_dbs);
-    DEFINE_RTYPE_RS1P(predsumu_dhs);
-
-    // Packed R1-type instructions (rd, rs1) - unary
-    DEFINE_R1TYPE(psabs_b);
-    DEFINE_R1TYPE(psabs_h);
-    // Type 3: rdp + rs1p - Doubleword unary ops
-    DEFINE_R1TYPE_RDP_RS1P(psabs_db);
-    DEFINE_R1TYPE_RDP_RS1P(psabs_dh);
-    DEFINE_R1TYPE(psext_h_b);
-    DEFINE_R1TYPE_RDP_RS1P(psext_dh_b);
-    DEFINE_R1TYPE_RDP_RS1P(psext_dw_b);
-    DEFINE_R1TYPE_RDP_RS1P(psext_dw_h);
-
-    // Packed I-type with shamt
-    DISASM_INSN("pslli.b", pslli_b, 0, {&xrd, &xrs1, &shamtb});
-    DISASM_INSN("pslli.h", pslli_h, 0, {&xrd, &xrs1, &shamth});
-    // Type 3: rdp + rs1p - Doubleword immediate shift
-    DISASM_INSN("pslli.db", pslli_db, 0, {&xrd_p, &xrs1_p, &shamtb});
-    DISASM_INSN("pslli.dh", pslli_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("pslli.dw", pslli_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("psrai.b", psrai_b, 0, {&xrd, &xrs1, &shamtb});
-    DISASM_INSN("psrai.h", psrai_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("psrai.db", psrai_db, 0, {&xrd_p, &xrs1_p, &shamtb});
-    DISASM_INSN("psrai.dh", psrai_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("psrai.dw", psrai_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("psrli.b", psrli_b, 0, {&xrd, &xrs1, &shamtb});
-    DISASM_INSN("psrli.h", psrli_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("psrli.db", psrli_db, 0, {&xrd_p, &xrs1_p, &shamtb});
-    DISASM_INSN("psrli.dh", psrli_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("psrli.dw", psrli_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("psrari.h", psrari_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("psrari.dh", psrari_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("psrari.dw", psrari_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("psati.h", psati_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("psati.dh", psati_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("psati.dw", psati_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("pusati.h", pusati_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("pusati.dh", pusati_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("pusati.dw", pusati_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    DISASM_INSN("psslai.h", psslai_h, 0, {&xrd, &xrs1, &shamth});
-    DISASM_INSN("psslai.dh", psslai_dh, 0, {&xrd_p, &xrs1_p, &shamth});
-    DISASM_INSN("psslai.dw", psslai_dw, 0, {&xrd_p, &xrs1_p, &shamtw});
-    // Type 2: rs1p - Narrowing immediate (rd normal, rs1p is pair)
-    DISASM_INSN("pnclipi.b", pnclipi_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnclipi.h", pnclipi_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnclipiu.b", pnclipiu_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnclipiu.h", pnclipiu_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnclipri.b", pnclipri_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnclipri.h", pnclipri_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnclipriu.b", pnclipriu_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnclipriu.h", pnclipriu_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnsrai.b", pnsrai_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnsrai.h", pnsrai_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnsrari.b", pnsrari_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnsrari.h", pnsrari_h, 0, {&xrd, &xrs1_p, &shamtw});
-    DISASM_INSN("pnsrli.b", pnsrli_b, 0, {&xrd, &xrs1_p, &shamth});
-    DISASM_INSN("pnsrli.h", pnsrli_h, 0, {&xrd, &xrs1_p, &shamtw});
-    // Type 1: rdp - Widening immediate (rdp is pair, rs1 normal)
-    DISASM_INSN("pwslli.b", pwslli_b, 0, {&xrd_p, &xrs1, &shamth});
-    DISASM_INSN("pwslli.h", pwslli_h, 0, {&xrd_p, &xrs1, &shamtw});
-    DISASM_INSN("pwslai.b", pwslai_b, 0, {&xrd_p, &xrs1, &shamth});
-    DISASM_INSN("pwslai.h", pwslai_h, 0, {&xrd_p, &xrs1, &shamtw});
-
-    // Packed load-immediate instructions (rd, imm) - Type 1: rdp for _db, _dh
-    DISASM_INSN("pli.b", pli_b, 0, {&xrd, &p_imm8});
-    DISASM_INSN("pli.h", pli_h, 0, {&xrd, &p_imm10csl});
-    DISASM_INSN("pli.db", pli_db, 0, {&xrd_p, &p_imm8});
-    DISASM_INSN("pli.dh", pli_dh, 0, {&xrd_p, &p_imm10csl});
-    DISASM_INSN("plui.h", plui_h, 0, {&xrd, &p_imm10csr});
-    DISASM_INSN("plui.dh", plui_dh, 0, {&xrd_p, &p_imm10csr});
-
-    // Packed multiply/mac instructions
-    DEFINE_RTYPE(pmul_h_b00);
-    DEFINE_RTYPE(pmul_h_b01);
-    DEFINE_RTYPE(pmul_h_b11);
-    DEFINE_RTYPE(pmulu_h_b00);
-    DEFINE_RTYPE(pmulu_h_b01);
-    DEFINE_RTYPE(pmulu_h_b11);
-    DEFINE_RTYPE(pmulsu_h_b00);
-    DEFINE_RTYPE(pmulsu_h_b11);
-    DEFINE_RTYPE(pmulh_h);
-    DEFINE_RTYPE(pmulhu_h);
-    DEFINE_RTYPE(pmulhsu_h);
-    DEFINE_RTYPE(pmulh_h_b0);
-    DEFINE_RTYPE(pmulh_h_b1);
-    DEFINE_RTYPE(pmulhsu_h_b0);
-    DEFINE_RTYPE(pmulhsu_h_b1);
-    DEFINE_RTYPE(pmulhr_h);
-    DEFINE_RTYPE(pmulhru_h);
-    DEFINE_RTYPE(pmulhrsu_h);
-    DEFINE_RTYPE(pmulq_h);
-    DEFINE_RTYPE(pmulqr_h);
-    DEFINE_RTYPE(pmhacc_h);
-    DEFINE_RTYPE(pmhaccu_h);
-    DEFINE_RTYPE(pmhaccsu_h);
-    DEFINE_RTYPE(pmhacc_h_b0);
-    DEFINE_RTYPE(pmhacc_h_b1);
-    DEFINE_RTYPE(pmhaccsu_h_b0);
-    DEFINE_RTYPE(pmhaccsu_h_b1);
-    DEFINE_RTYPE(pmhracc_h);
-    DEFINE_RTYPE(pmhraccu_h);
-    DEFINE_RTYPE(pmhraccsu_h);
-    DEFINE_RTYPE(pmq2add_h);
-    DEFINE_RTYPE(pmq2adda_h);
-    DEFINE_RTYPE(pmqr2add_h);
-    DEFINE_RTYPE(pmqr2adda_h);
-
-    // Packed widening instructions - Type 1: rdp (pair result, normal sources)
-    DEFINE_RTYPE_RDP(pwadd_b);
-    DEFINE_RTYPE_RDP(pwadd_h);
-    DEFINE_RTYPE_RDP(pwaddu_b);
-    DEFINE_RTYPE_RDP(pwaddu_h);
-    DEFINE_RTYPE_RDP(pwadda_b);
-    DEFINE_RTYPE_RDP(pwadda_h);
-    DEFINE_RTYPE_RDP(pwaddau_b);
-    DEFINE_RTYPE_RDP(pwaddau_h);
-    DEFINE_RTYPE_RDP(pwsub_b);
-    DEFINE_RTYPE_RDP(pwsub_h);
-    DEFINE_RTYPE_RDP(pwsubu_b);
-    DEFINE_RTYPE_RDP(pwsubu_h);
-    DEFINE_RTYPE_RDP(pwsuba_b);
-    DEFINE_RTYPE_RDP(pwsuba_h);
-    DEFINE_RTYPE_RDP(pwsubau_b);
-    DEFINE_RTYPE_RDP(pwsubau_h);
-    DEFINE_RTYPE_RDP(pwmul_b);
-    DEFINE_RTYPE_RDP(pwmul_h);
-    DEFINE_RTYPE_RDP(pwmulu_b);
-    DEFINE_RTYPE_RDP(pwmulu_h);
-    DEFINE_RTYPE_RDP(pwmulsu_b);
-    DEFINE_RTYPE_RDP(pwmulsu_h);
-    DEFINE_RTYPE_RDP(pwmacc_h);
-    DEFINE_RTYPE_RDP(pwmaccu_h);
-    DEFINE_RTYPE_RDP(pwmaccsu_h);
-
-    // Packed multi-add instructions
-    DEFINE_RTYPE(pm2add_h);
-    DEFINE_RTYPE(pm2add_hx);
-    DEFINE_RTYPE(pm2addu_h);
-    DEFINE_RTYPE(pm2addsu_h);
-    DEFINE_RTYPE(pm2adda_h);
-    DEFINE_RTYPE(pm2adda_hx);
-    DEFINE_RTYPE(pm2addau_h);
-    DEFINE_RTYPE(pm2addasu_h);
-    DEFINE_RTYPE(pm2sub_h);
-    DEFINE_RTYPE(pm2sub_hx);
-    DEFINE_RTYPE(pm2suba_h);
-    DEFINE_RTYPE(pm2suba_hx);
-    DEFINE_RTYPE(pm2sadd_h);
-    DEFINE_RTYPE(pm2sadd_hx);
-    // pm2wadd produces widened result - Type 1: rdp
-    DEFINE_RTYPE_RDP(pm2wadd_h);
-    DEFINE_RTYPE_RDP(pm2wadd_hx);
-    DEFINE_RTYPE_RDP(pm2waddu_h);
-    DEFINE_RTYPE_RDP(pm2waddsu_h);
-    DEFINE_RTYPE_RDP(pm2wadda_h);
-    DEFINE_RTYPE_RDP(pm2wadda_hx);
-    DEFINE_RTYPE_RDP(pm2waddau_h);
-    DEFINE_RTYPE_RDP(pm2waddasu_h);
-    DEFINE_RTYPE_RDP(pm2wsub_h);
-    DEFINE_RTYPE_RDP(pm2wsub_hx);
-    DEFINE_RTYPE_RDP(pm2wsuba_h);
-    DEFINE_RTYPE_RDP(pm2wsuba_hx);
-    DEFINE_RTYPE(pm4add_b);
-    DEFINE_RTYPE(pm4addu_b);
-    DEFINE_RTYPE(pm4addsu_b);
-    DEFINE_RTYPE(pm4adda_b);
-    DEFINE_RTYPE(pm4addau_b);
-    DEFINE_RTYPE(pm4addasu_b);
-
-    // Zip/Unzip instructions
-    DEFINE_R1TYPE(zip8p);
-    DEFINE_R1TYPE(zip8hp);
-    DEFINE_R1TYPE(unzip8p);
-    DEFINE_R1TYPE(unzip8hp);
-    DEFINE_R1TYPE(unzip16p);
-    DEFINE_R1TYPE(unzip16hp);
-    // Type 1: rdp - Widening zip (pair result)
-    DEFINE_R1TYPE_RDP(wzip8p);
-    DEFINE_R1TYPE_RDP(wzip16p);
-
-    // mqwacc instructions - Type 1: rdp (widened 64-bit result)
-    DEFINE_RTYPE_RDP(mqwacc);
-    DEFINE_RTYPE_RDP(mqrwacc);
-    DEFINE_RTYPE_RDP(pmqwacc_h);
-    DEFINE_RTYPE_RDP(pmqrwacc_h);
-
-    // RV64 P-extension instructions (word-sized operations)
-    // These share opcodes with RV32 scalar instructions
-    if (xlen_eq(64)) {
-      // R1-type unary instructions
-      DEFINE_R1TYPE(absw);
-      DEFINE_R1TYPE(clsw);
-
-      // R-type scalar MAC/MUL instructions (word-sized)
-      DEFINE_RTYPE(macc_w00);
-      DEFINE_RTYPE(macc_w01);
-      DEFINE_RTYPE(macc_w11);
-      DEFINE_RTYPE(maccu_w00);
-      DEFINE_RTYPE(maccu_w01);
-      DEFINE_RTYPE(maccu_w11);
-      DEFINE_RTYPE(maccsu_w00);
-      DEFINE_RTYPE(maccsu_w11);
-      DEFINE_RTYPE(mul_w00);
-      DEFINE_RTYPE(mul_w01);
-      DEFINE_RTYPE(mul_w11);
-      DEFINE_RTYPE(mulu_w00);
-      DEFINE_RTYPE(mulu_w01);
-      DEFINE_RTYPE(mulu_w11);
-      DEFINE_RTYPE(mulsu_w00);
-      DEFINE_RTYPE(mulsu_w11);
-      DEFINE_RTYPE(mqacc_w00);
-      DEFINE_RTYPE(mqacc_w01);
-      DEFINE_RTYPE(mqacc_w11);
-      DEFINE_RTYPE(mqracc_w00);
-      DEFINE_RTYPE(mqracc_w01);
-      DEFINE_RTYPE(mqracc_w11);
-
-      // R-type packed word-sized instructions (share opcode with RV32 scalar)
-      DEFINE_RTYPE(paadd_w);
-      DEFINE_RTYPE(paaddu_w);
-      DEFINE_RTYPE(paas_wx);
-      DEFINE_RTYPE(padd_w);
-      DEFINE_RTYPE(padd_ws);
-      DEFINE_RTYPE(pasa_wx);
-      DEFINE_RTYPE(pasub_w);
-      DEFINE_RTYPE(pasubu_w);
-      DEFINE_RTYPE(pas_wx);
-      DEFINE_RTYPE(pmax_w);
-      DEFINE_RTYPE(pmaxu_w);
-      DEFINE_RTYPE(pmin_w);
-      DEFINE_RTYPE(pminu_w);
-      DEFINE_RTYPE(pmseq_w);
-      DEFINE_RTYPE(pmslt_w);
-      DEFINE_RTYPE(pmsltu_w);
-      DEFINE_RTYPE(psadd_w);
-      DEFINE_RTYPE(psaddu_w);
-      DEFINE_RTYPE(psa_wx);
-      DEFINE_RTYPE(psas_wx);
-      DEFINE_RTYPE(pssa_wx);
-      DEFINE_RTYPE(pssub_w);
-      DEFINE_RTYPE(pssubu_w);
-      DEFINE_RTYPE(psub_w);
-      DEFINE_RTYPE(psh1add_w);
-      DEFINE_RTYPE(pssh1sadd_w);
-      DEFINE_RTYPE(psll_ws);
-      DEFINE_RTYPE(psra_ws);
-      DEFINE_RTYPE(psrl_ws);
-      DEFINE_RTYPE(pssha_ws);
-      DEFINE_RTYPE(psshar_ws);
-      DEFINE_RTYPE(psshl_ws);
-      DEFINE_RTYPE(psshlr_ws);
-      DEFINE_RTYPE(shl);
-      DEFINE_RTYPE(shlr);
-      DEFINE_RTYPE(pnclipp_b);
-      DEFINE_RTYPE(pnclipp_h);
-      DEFINE_RTYPE(pnclipp_w);
-      DEFINE_RTYPE(pnclipup_b);
-      DEFINE_RTYPE(pnclipup_h);
-      DEFINE_RTYPE(pnclipup_w);
-      DEFINE_RTYPE(ppaireo_w);
-      DEFINE_RTYPE(ppairoe_w);
-      DEFINE_RTYPE(ppairo_w);
-      DEFINE_RTYPE(predsum_ws);
-      DEFINE_RTYPE(predsumu_ws);
-
-      // Packed multiply/mac word-sized instructions (share opcode with RV32 scalar)
-      DEFINE_RTYPE(pmul_w_h00);
-      DEFINE_RTYPE(pmul_w_h01);
-      DEFINE_RTYPE(pmul_w_h11);
-      DEFINE_RTYPE(pmulu_w_h00);
-      DEFINE_RTYPE(pmulu_w_h01);
-      DEFINE_RTYPE(pmulu_w_h11);
-      DEFINE_RTYPE(pmulsu_w_h00);
-      DEFINE_RTYPE(pmulsu_w_h11);
-      DEFINE_RTYPE(pmulh_w);
-      DEFINE_RTYPE(pmulhu_w);
-      DEFINE_RTYPE(pmulhsu_w);
-      DEFINE_RTYPE(pmulh_w_h0);
-      DEFINE_RTYPE(pmulh_w_h1);
-      DEFINE_RTYPE(pmulhsu_w_h0);
-      DEFINE_RTYPE(pmulhsu_w_h1);
-      DEFINE_RTYPE(pmulhr_w);
-      DEFINE_RTYPE(pmulhru_w);
-      DEFINE_RTYPE(pmulhrsu_w);
-      DEFINE_RTYPE(pmulq_w);
-      DEFINE_RTYPE(pmulqr_w);
-      DEFINE_RTYPE(pmacc_w_h00);
-      DEFINE_RTYPE(pmacc_w_h01);
-      DEFINE_RTYPE(pmacc_w_h11);
-      DEFINE_RTYPE(pmaccu_w_h00);
-      DEFINE_RTYPE(pmaccu_w_h01);
-      DEFINE_RTYPE(pmaccu_w_h11);
-      DEFINE_RTYPE(pmaccsu_w_h00);
-      DEFINE_RTYPE(pmaccsu_w_h11);
-      DEFINE_RTYPE(pmhacc_w);
-      DEFINE_RTYPE(pmhaccu_w);
-      DEFINE_RTYPE(pmhaccsu_w);
-      DEFINE_RTYPE(pmhacc_w_h0);
-      DEFINE_RTYPE(pmhacc_w_h1);
-      DEFINE_RTYPE(pmhaccsu_w_h0);
-      DEFINE_RTYPE(pmhaccsu_w_h1);
-      DEFINE_RTYPE(pmhracc_w);
-      DEFINE_RTYPE(pmhraccu_w);
-      DEFINE_RTYPE(pmhraccsu_w);
-      DEFINE_RTYPE(pmqacc_w_h00);
-      DEFINE_RTYPE(pmqacc_w_h01);
-      DEFINE_RTYPE(pmqacc_w_h11);
-      DEFINE_RTYPE(pmqracc_w_h00);
-      DEFINE_RTYPE(pmqracc_w_h01);
-      DEFINE_RTYPE(pmqracc_w_h11);
-      DEFINE_RTYPE(pmq2add_w);
-      DEFINE_RTYPE(pmq2adda_w);
-      DEFINE_RTYPE(pmqr2add_w);
-      DEFINE_RTYPE(pmqr2adda_w);
-
-      // Packed multi-add word-sized instructions
-      DEFINE_RTYPE(pm2add_w);
-      DEFINE_RTYPE(pm2add_wx);
-      DEFINE_RTYPE(pm2addu_w);
-      DEFINE_RTYPE(pm2addsu_w);
-      DEFINE_RTYPE(pm2adda_w);
-      DEFINE_RTYPE(pm2adda_wx);
-      DEFINE_RTYPE(pm2addau_w);
-      DEFINE_RTYPE(pm2addasu_w);
-      DEFINE_RTYPE(pm2sub_w);
-      DEFINE_RTYPE(pm2sub_wx);
-      DEFINE_RTYPE(pm2suba_w);
-      DEFINE_RTYPE(pm2suba_wx);
-      DEFINE_RTYPE(pm4add_h);
-      DEFINE_RTYPE(pm4addu_h);
-      DEFINE_RTYPE(pm4addsu_h);
-      DEFINE_RTYPE(pm4adda_h);
-      DEFINE_RTYPE(pm4addau_h);
-      DEFINE_RTYPE(pm4addasu_h);
-
-      // R1-type packed word-sized unary instructions
-      DEFINE_R1TYPE(psext_w_b);
-      DEFINE_R1TYPE(psext_w_h);
-      DEFINE_R1TYPE(zip16p);
-      DEFINE_R1TYPE(zip16hp);
-
-      // Packed I-type with shamt (word-sized) - share opcode with RV32 scalar
-      DISASM_INSN("pslli.w", pslli_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("psrai.w", psrai_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("psrli.w", psrli_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("psrari.w", psrari_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("psati.w", psati_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("pusati.w", pusati_w, 0, {&xrd, &xrs1, &shamtw});
-      DISASM_INSN("psslai.w", psslai_w, 0, {&xrd, &xrs1, &shamtw});
-
-      // Packed load-immediate word-sized instructions
-      DISASM_INSN("pli.w", pli_w, 0, {&xrd, &p_imm10csl});
-      DISASM_INSN("plui.w", plui_w, 0, {&xrd, &p_imm10csr});
-    }
-  }
-
+  static const struct { const char *name; uint32_t match, mask; } insns[] = {
+    #define DECLARE_INSN(code, match, mask) {#code " (args unknown)", match, mask},
+    #include "encoding.h"
+    #undef DECLARE_INSN
+  };
+  for (const auto& i : insns)
+    d->add_insn(new disasm_insn_t(i.name, i.match, i.mask, {}));
 }
 
 disassembler_t::disassembler_t(const isa_parser_t *isa, bool strict)
