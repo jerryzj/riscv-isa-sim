@@ -38,6 +38,11 @@ int main(int UNUSED argc, char** argv)
     }
   }
 
+  // Line-by-line text processing: no need to keep iostreams in step with
+  // C stdio, which makes every character a separate getc() call.
+  std::ios::sync_with_stdio(false);
+  cin.tie(nullptr);
+
   while (getline(cin, s))
   {
     for (size_t pos = 0; (pos = s.find("DASM(", pos)) != string::npos; )
@@ -58,7 +63,7 @@ int main(int UNUSED argc, char** argv)
         continue;
 
       string dis = disassembler->disassemble(bits);
-      s = s.substr(0, start) + dis + s.substr(endp - &s[0] + 1);
+      s.replace(start, endp - &s[0] + 1 - start, dis);
       pos = start + dis.length();
     }
 
