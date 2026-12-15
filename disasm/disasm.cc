@@ -679,6 +679,7 @@ enum : uint16_t {
   D_OR_ZDINX,
   ZFH_OR_ZVFH,
   ZBB_OR_ZBKB,
+  M_OR_ZMMUL,
   ZKND_OR_ZKNE,
   ZVKNHA_OR_ZVKNHB,
   ZVQWBDOTA8I_OR_16I,
@@ -704,6 +705,7 @@ static bool requirement_met(unsigned r, const isa_parser_t *isa, bool s)
     case D_OR_ZDINX:         return on('D') || on(EXT_ZDINX) || !s;
     case ZFH_OR_ZVFH:        return on(EXT_ZFH) || on(EXT_ZVFH) || !s;
     case ZBB_OR_ZBKB:        return on(EXT_ZBB) || on(EXT_ZBKB) || !s;
+    case M_OR_ZMMUL:         return on('M') || on(EXT_ZMMUL) || !s;
     case ZKND_OR_ZKNE:       return on(EXT_ZKND) || on(EXT_ZKNE) || !s;
     case ZVKNHA_OR_ZVKNHB:   return on(EXT_ZVKNHA) || on(EXT_ZVKNHB) || !s;
     case ZVQWBDOTA8I_OR_16I: return on(EXT_ZVQWBDOTA8I) || on(EXT_ZVQWBDOTA16I) || !s;
@@ -1469,18 +1471,19 @@ static const disasm_opcode_t all_insns[] = {
   INSN(c_fswsp, "F_", EXT_ZCF),
   // zcb_insns
   INSN(c_zext_b, "H", EXT_ZCB),
-  INSN(c_sext_b, "H", EXT_ZCB),
-  INSN(c_zext_h, "H", EXT_ZCB),
-  INSN(c_sext_h, "H", EXT_ZCB),
+  // these need the extension of the instruction they compress as well
+  INSN(c_sext_b, "H", EXT_ZCB, ANY_XLEN, EXT_ZBB),
+  INSN(c_zext_h, "H", EXT_ZCB, ANY_XLEN, EXT_ZBB),
+  INSN(c_sext_h, "H", EXT_ZCB, ANY_XLEN, EXT_ZBB),
   INSN(c_not, "H", EXT_ZCB),
-  INSN(c_mul, "HJ", EXT_ZCB),
+  INSN(c_mul, "HJ", EXT_ZCB, ANY_XLEN, M_OR_ZMMUL),
   INSN(c_lbu, "J*", EXT_ZCB),
   INSN(c_lhu, "J/", EXT_ZCB),
   INSN(c_lh, "J/", EXT_ZCB),
   INSN(c_sb, "J*", EXT_ZCB),
   INSN(c_sh, "J/", EXT_ZCB),
   // zcb64_insns
-  INSN(c_zext_w, "H", EXT_ZCB, RV64),
+  INSN(c_zext_w, "H", EXT_ZCB, RV64, EXT_ZBA),
   // zcmp32_insns
   INSN(cm_push, "!2", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
   INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
