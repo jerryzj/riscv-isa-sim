@@ -146,24 +146,9 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    return frm_name(insn.rm());
+    return insn.rm() == 7 ? "" : frm_name(insn.rm());  // DYN is left out
   }
 } rm;
-
-// The rounding mode of an FP operation, left out when it is the default:
-// DYN for most operations, and RNE for the ones the rounding mode cannot
-// affect, such as widening conversions (rm_exact), as LLVM prints them.
-struct : public arg_t {
-  std::string to_string(insn_t insn) const override {
-    return insn.rm() == 7 ? "" : frm_name(insn.rm());
-  }
-} rm_opt;
-
-struct : public arg_t {
-  std::string to_string(insn_t insn) const override {
-    return insn.rm() == 0 ? "" : frm_name(insn.rm());
-  }
-} rm_exact;
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
@@ -1165,34 +1150,34 @@ static const disasm_opcode_t all_insns[] = {
   INSN(fmv_w_x, "Ds", 'F'),
   INSN(fmv_x_w, "dS", 'F'),
   // f_or_zfinx_insns
-  INSN(fadd_s, "DST", F_OR_ZFINX),
-  INSN(fsub_s, "DST", F_OR_ZFINX),
-  INSN(fmul_s, "DST", F_OR_ZFINX),
-  INSN(fdiv_s, "DST", F_OR_ZFINX),
-  INSN(fsqrt_s, "DS", F_OR_ZFINX),
+  INSN(fadd_s, "DST?m", F_OR_ZFINX),
+  INSN(fsub_s, "DST?m", F_OR_ZFINX),
+  INSN(fmul_s, "DST?m", F_OR_ZFINX),
+  INSN(fdiv_s, "DST?m", F_OR_ZFINX),
+  INSN(fsqrt_s, "DS?m", F_OR_ZFINX),
   INSN(fmin_s, "DST", F_OR_ZFINX),
   INSN(fmax_s, "DST", F_OR_ZFINX),
-  INSN(fmadd_s, "DSTR", F_OR_ZFINX),
-  INSN(fmsub_s, "DSTR", F_OR_ZFINX),
-  INSN(fnmadd_s, "DSTR", F_OR_ZFINX),
-  INSN(fnmsub_s, "DSTR", F_OR_ZFINX),
+  INSN(fmadd_s, "DSTR?m", F_OR_ZFINX),
+  INSN(fmsub_s, "DSTR?m", F_OR_ZFINX),
+  INSN(fnmadd_s, "DSTR?m", F_OR_ZFINX),
+  INSN(fnmsub_s, "DSTR?m", F_OR_ZFINX),
   INSN(fsgnj_s, "DST", F_OR_ZFINX),
   INSN(fsgnjn_s, "DST", F_OR_ZFINX),
   INSN(fsgnjx_s, "DST", F_OR_ZFINX),
-  INSN(fcvt_s_d, "DS", F_OR_ZFINX),
-  INSN(fcvt_s_w, "Ds", F_OR_ZFINX),
-  INSN(fcvt_s_wu, "Ds", F_OR_ZFINX),
-  INSN(fcvt_w_s, "dS", F_OR_ZFINX),
-  INSN(fcvt_wu_s, "dS", F_OR_ZFINX),
+  INSN(fcvt_s_d, "DS?m", F_OR_ZFINX),
+  INSN(fcvt_s_w, "Ds?m", F_OR_ZFINX),
+  INSN(fcvt_s_wu, "Ds?m", F_OR_ZFINX),
+  INSN(fcvt_w_s, "dS?m", F_OR_ZFINX),
+  INSN(fcvt_wu_s, "dS?m", F_OR_ZFINX),
   INSN(fclass_s, "dS", F_OR_ZFINX),
   INSN(feq_s, "dST", F_OR_ZFINX),
   INSN(flt_s, "dST", F_OR_ZFINX),
   INSN(fle_s, "dST", F_OR_ZFINX),
   // f_or_zfinx64_insns
-  INSN(fcvt_s_l, "Ds", F_OR_ZFINX, RV64),
-  INSN(fcvt_s_lu, "Ds", F_OR_ZFINX, RV64),
-  INSN(fcvt_l_s, "dS", F_OR_ZFINX, RV64),
-  INSN(fcvt_lu_s, "dS", F_OR_ZFINX, RV64),
+  INSN(fcvt_s_l, "Ds?m", F_OR_ZFINX, RV64),
+  INSN(fcvt_s_lu, "Ds?m", F_OR_ZFINX, RV64),
+  INSN(fcvt_l_s, "dS?m", F_OR_ZFINX, RV64),
+  INSN(fcvt_lu_s, "dS?m", F_OR_ZFINX, RV64),
   // d_ext_insns
   INSN(fld, "Do", 'D'),
   INSN(fsd, "Tq", 'D'),
@@ -1200,56 +1185,56 @@ static const disasm_opcode_t all_insns[] = {
   INSN(fmv_d_x, "Ds", 'D', RV64),
   INSN(fmv_x_d, "dS", 'D', RV64),
   // d_or_zdinx_insns
-  INSN(fadd_d, "DST", D_OR_ZDINX),
-  INSN(fsub_d, "DST", D_OR_ZDINX),
-  INSN(fmul_d, "DST", D_OR_ZDINX),
-  INSN(fdiv_d, "DST", D_OR_ZDINX),
-  INSN(fsqrt_d, "DS", D_OR_ZDINX),
+  INSN(fadd_d, "DST?m", D_OR_ZDINX),
+  INSN(fsub_d, "DST?m", D_OR_ZDINX),
+  INSN(fmul_d, "DST?m", D_OR_ZDINX),
+  INSN(fdiv_d, "DST?m", D_OR_ZDINX),
+  INSN(fsqrt_d, "DS?m", D_OR_ZDINX),
   INSN(fmin_d, "DST", D_OR_ZDINX),
   INSN(fmax_d, "DST", D_OR_ZDINX),
-  INSN(fmadd_d, "DSTR", D_OR_ZDINX),
-  INSN(fmsub_d, "DSTR", D_OR_ZDINX),
-  INSN(fnmadd_d, "DSTR", D_OR_ZDINX),
-  INSN(fnmsub_d, "DSTR", D_OR_ZDINX),
+  INSN(fmadd_d, "DSTR?m", D_OR_ZDINX),
+  INSN(fmsub_d, "DSTR?m", D_OR_ZDINX),
+  INSN(fnmadd_d, "DSTR?m", D_OR_ZDINX),
+  INSN(fnmsub_d, "DSTR?m", D_OR_ZDINX),
   INSN(fsgnj_d, "DST", D_OR_ZDINX),
   INSN(fsgnjn_d, "DST", D_OR_ZDINX),
   INSN(fsgnjx_d, "DST", D_OR_ZDINX),
   INSN(fcvt_d_s, "DS", D_OR_ZDINX),
   INSN(fcvt_d_w, "Ds", D_OR_ZDINX),
   INSN(fcvt_d_wu, "Ds", D_OR_ZDINX),
-  INSN(fcvt_w_d, "dS", D_OR_ZDINX),
-  INSN(fcvt_wu_d, "dS", D_OR_ZDINX),
+  INSN(fcvt_w_d, "dS?m", D_OR_ZDINX),
+  INSN(fcvt_wu_d, "dS?m", D_OR_ZDINX),
   INSN(fclass_d, "dS", D_OR_ZDINX),
   INSN(feq_d, "dST", D_OR_ZDINX),
   INSN(flt_d, "dST", D_OR_ZDINX),
   INSN(fle_d, "dST", D_OR_ZDINX),
   // d_or_zdinx64_insns
-  INSN(fcvt_d_l, "Ds", D_OR_ZDINX, RV64),
-  INSN(fcvt_d_lu, "Ds", D_OR_ZDINX, RV64),
-  INSN(fcvt_l_d, "dS", D_OR_ZDINX, RV64),
-  INSN(fcvt_lu_d, "dS", D_OR_ZDINX, RV64),
+  INSN(fcvt_d_l, "Ds?m", D_OR_ZDINX, RV64),
+  INSN(fcvt_d_lu, "Ds?m", D_OR_ZDINX, RV64),
+  INSN(fcvt_l_d, "dS?m", D_OR_ZDINX, RV64),
+  INSN(fcvt_lu_d, "dS?m", D_OR_ZDINX, RV64),
   // zfa_insns
   INSN(fli_s, "DL", EXT_ZFA),
   INSN(fminm_s, "DST", EXT_ZFA),
   INSN(fmaxm_s, "DST", EXT_ZFA),
-  INSN(fround_s, "DS", EXT_ZFA),
-  INSN(froundnx_s, "DS", EXT_ZFA),
+  INSN(fround_s, "DS?m", EXT_ZFA),
+  INSN(froundnx_s, "DS?m", EXT_ZFA),
   INSN(fleq_s, "dST", EXT_ZFA),
   INSN(fltq_s, "dST", EXT_ZFA),
   // zfa_zfh_insns
   INSN(fli_h, "DL", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
   INSN(fminm_h, "DST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
   INSN(fmaxm_h, "DST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
-  INSN(fround_h, "DS", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
-  INSN(froundnx_h, "DS", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(fround_h, "DS?m", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
+  INSN(froundnx_h, "DS?m", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
   INSN(fleq_h, "dST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
   INSN(fltq_h, "dST", EXT_ZFA, ANY_XLEN, ZFH_OR_ZVFH),
   // zfa_d_insns
   INSN(fli_d, "DL", EXT_ZFA, ANY_XLEN, 'D'),
   INSN(fminm_d, "DST", EXT_ZFA, ANY_XLEN, 'D'),
   INSN(fmaxm_d, "DST", EXT_ZFA, ANY_XLEN, 'D'),
-  INSN(fround_d, "DS", EXT_ZFA, ANY_XLEN, 'D'),
-  INSN(froundnx_d, "DS", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(fround_d, "DS?m", EXT_ZFA, ANY_XLEN, 'D'),
+  INSN(froundnx_d, "DS?m", EXT_ZFA, ANY_XLEN, 'D'),
   INSN(fleq_d, "dST", EXT_ZFA, ANY_XLEN, 'D'),
   INSN(fltq_d, "dST", EXT_ZFA, ANY_XLEN, 'D'),
   INSN(fcvtmod_w_d, "dSm", EXT_ZFA, ANY_XLEN, 'D'),
@@ -1260,71 +1245,71 @@ static const disasm_opcode_t all_insns[] = {
   INSN(fli_q, "DL", EXT_ZFA, ANY_XLEN, 'Q'),
   INSN(fminm_q, "DST", EXT_ZFA, ANY_XLEN, 'Q'),
   INSN(fmaxm_q, "DST", EXT_ZFA, ANY_XLEN, 'Q'),
-  INSN(fround_q, "DS", EXT_ZFA, ANY_XLEN, 'Q'),
-  INSN(froundnx_q, "DS", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(fround_q, "DS?m", EXT_ZFA, ANY_XLEN, 'Q'),
+  INSN(froundnx_q, "DS?m", EXT_ZFA, ANY_XLEN, 'Q'),
   INSN(fleq_q, "dST", EXT_ZFA, ANY_XLEN, 'Q'),
   INSN(fltq_q, "dST", EXT_ZFA, ANY_XLEN, 'Q'),
   // zfa_q64_insns
   INSN(fmvp_q_x, "Dst", EXT_ZFA, RV64, 'Q'),
   INSN(fmvh_x_q, "dS", EXT_ZFA, RV64, 'Q'),
   // zfh_insns
-  INSN(fadd_h, "DST", EXT_ZFH),
-  INSN(fsub_h, "DST", EXT_ZFH),
-  INSN(fmul_h, "DST", EXT_ZFH),
-  INSN(fdiv_h, "DST", EXT_ZFH),
-  INSN(fsqrt_h, "DS", EXT_ZFH),
+  INSN(fadd_h, "DST?m", EXT_ZFH),
+  INSN(fsub_h, "DST?m", EXT_ZFH),
+  INSN(fmul_h, "DST?m", EXT_ZFH),
+  INSN(fdiv_h, "DST?m", EXT_ZFH),
+  INSN(fsqrt_h, "DS?m", EXT_ZFH),
   INSN(fmin_h, "DST", EXT_ZFH),
   INSN(fmax_h, "DST", EXT_ZFH),
-  INSN(fmadd_h, "DSTR", EXT_ZFH),
-  INSN(fmsub_h, "DSTR", EXT_ZFH),
-  INSN(fnmadd_h, "DSTR", EXT_ZFH),
-  INSN(fnmsub_h, "DSTR", EXT_ZFH),
+  INSN(fmadd_h, "DSTR?m", EXT_ZFH),
+  INSN(fmsub_h, "DSTR?m", EXT_ZFH),
+  INSN(fnmadd_h, "DSTR?m", EXT_ZFH),
+  INSN(fnmsub_h, "DSTR?m", EXT_ZFH),
   INSN(fsgnj_h, "DST", EXT_ZFH),
   INSN(fsgnjn_h, "DST", EXT_ZFH),
   INSN(fsgnjx_h, "DST", EXT_ZFH),
-  INSN(fcvt_h_l, "Ds", EXT_ZFH, RV64),
-  INSN(fcvt_h_lu, "Ds", EXT_ZFH, RV64),
-  INSN(fcvt_h_w, "Ds", EXT_ZFH),
-  INSN(fcvt_h_wu, "Ds", EXT_ZFH),
-  INSN(fcvt_l_h, "dS", EXT_ZFH, RV64),
-  INSN(fcvt_lu_h, "dS", EXT_ZFH, RV64),
-  INSN(fcvt_w_h, "dS", EXT_ZFH),
-  INSN(fcvt_wu_h, "dS", EXT_ZFH),
+  INSN(fcvt_h_l, "Ds?m", EXT_ZFH, RV64),
+  INSN(fcvt_h_lu, "Ds?m", EXT_ZFH, RV64),
+  INSN(fcvt_h_w, "Ds?m", EXT_ZFH),
+  INSN(fcvt_h_wu, "Ds?m", EXT_ZFH),
+  INSN(fcvt_l_h, "dS?m", EXT_ZFH, RV64),
+  INSN(fcvt_lu_h, "dS?m", EXT_ZFH, RV64),
+  INSN(fcvt_w_h, "dS?m", EXT_ZFH),
+  INSN(fcvt_wu_h, "dS?m", EXT_ZFH),
   INSN(fclass_h, "dS", EXT_ZFH),
   INSN(feq_h, "dST", EXT_ZFH),
   INSN(flt_h, "dST", EXT_ZFH),
   INSN(fle_h, "dST", EXT_ZFH),
   // zhinx_insns
-  INSN(fadd_h, "dst", EXT_ZHINX),
-  INSN(fsub_h, "dst", EXT_ZHINX),
-  INSN(fmul_h, "dst", EXT_ZHINX),
-  INSN(fdiv_h, "dst", EXT_ZHINX),
-  INSN(fsqrt_h, "ds", EXT_ZHINX),
+  INSN(fadd_h, "dst?m", EXT_ZHINX),
+  INSN(fsub_h, "dst?m", EXT_ZHINX),
+  INSN(fmul_h, "dst?m", EXT_ZHINX),
+  INSN(fdiv_h, "dst?m", EXT_ZHINX),
+  INSN(fsqrt_h, "ds?m", EXT_ZHINX),
   INSN(fmin_h, "dst", EXT_ZHINX),
   INSN(fmax_h, "dst", EXT_ZHINX),
-  INSN(fmadd_h, "dstr", EXT_ZHINX),
-  INSN(fmsub_h, "dstr", EXT_ZHINX),
-  INSN(fnmadd_h, "dstr", EXT_ZHINX),
-  INSN(fnmsub_h, "dstr", EXT_ZHINX),
+  INSN(fmadd_h, "dstr?m", EXT_ZHINX),
+  INSN(fmsub_h, "dstr?m", EXT_ZHINX),
+  INSN(fnmadd_h, "dstr?m", EXT_ZHINX),
+  INSN(fnmsub_h, "dstr?m", EXT_ZHINX),
   INSN(fsgnj_h, "dst", EXT_ZHINX),
   INSN(fsgnjn_h, "dst", EXT_ZHINX),
   INSN(fsgnjx_h, "dst", EXT_ZHINX),
-  INSN(fcvt_h_l, "ds", EXT_ZHINX, RV64),
-  INSN(fcvt_h_lu, "ds", EXT_ZHINX, RV64),
-  INSN(fcvt_h_w, "ds", EXT_ZHINX),
-  INSN(fcvt_h_wu, "ds", EXT_ZHINX),
-  INSN(fcvt_l_h, "ds", EXT_ZHINX, RV64),
-  INSN(fcvt_lu_h, "ds", EXT_ZHINX, RV64),
-  INSN(fcvt_w_h, "ds", EXT_ZHINX),
-  INSN(fcvt_wu_h, "ds", EXT_ZHINX),
+  INSN(fcvt_h_l, "ds?m", EXT_ZHINX, RV64),
+  INSN(fcvt_h_lu, "ds?m", EXT_ZHINX, RV64),
+  INSN(fcvt_h_w, "ds?m", EXT_ZHINX),
+  INSN(fcvt_h_wu, "ds?m", EXT_ZHINX),
+  INSN(fcvt_l_h, "ds?m", EXT_ZHINX, RV64),
+  INSN(fcvt_lu_h, "ds?m", EXT_ZHINX, RV64),
+  INSN(fcvt_w_h, "ds?m", EXT_ZHINX),
+  INSN(fcvt_wu_h, "ds?m", EXT_ZHINX),
   INSN(fclass_h, "ds", EXT_ZHINX),
   INSN(feq_h, "dst", EXT_ZHINX),
   INSN(flt_h, "dst", EXT_ZHINX),
   INSN(fle_h, "dst", EXT_ZHINX),
   // zfhmin_insns
-  INSN(fcvt_h_s, "DS", EXT_ZFHMIN),
-  INSN(fcvt_h_d, "DS", EXT_ZFHMIN),
-  INSN(fcvt_h_q, "DS", EXT_ZFHMIN, ANY_XLEN, 'Q'),
+  INSN(fcvt_h_s, "DS?m", EXT_ZFHMIN),
+  INSN(fcvt_h_d, "DS?m", EXT_ZFHMIN),
+  INSN(fcvt_h_q, "DS?m", EXT_ZFHMIN, ANY_XLEN, 'Q'),
   INSN(fcvt_s_h, "DS", EXT_ZFHMIN),
   INSN(fcvt_d_h, "DS", EXT_ZFHMIN),
   INSN(fcvt_q_h, "DS", EXT_ZFHMIN, ANY_XLEN, 'Q'),
@@ -1334,8 +1319,8 @@ static const disasm_opcode_t all_insns[] = {
   INSN(fmv_h_x, "Ds", EXT_INTERNAL_ZFH_MOVE),
   INSN(fmv_x_h, "dS", EXT_INTERNAL_ZFH_MOVE),
   // zhinxmin_insns
-  INSN(fcvt_h_s, "ds", EXT_ZHINXMIN),
-  INSN(fcvt_h_d, "ds", EXT_ZHINXMIN),
+  INSN(fcvt_h_s, "ds?m", EXT_ZHINXMIN),
+  INSN(fcvt_h_d, "ds?m", EXT_ZHINXMIN),
   INSN(fcvt_s_h, "ds", EXT_ZHINXMIN),
   INSN(fcvt_d_h, "ds", EXT_ZHINXMIN),
   // zibi_insns
@@ -1344,38 +1329,38 @@ static const disasm_opcode_t all_insns[] = {
   // q_ext_insns
   INSN(flq, "Do", 'Q'),
   INSN(fsq, "Tq", 'Q'),
-  INSN(fadd_q, "DST", 'Q'),
-  INSN(fsub_q, "DST", 'Q'),
-  INSN(fmul_q, "DST", 'Q'),
-  INSN(fdiv_q, "DST", 'Q'),
-  INSN(fsqrt_q, "DS", 'Q'),
+  INSN(fadd_q, "DST?m", 'Q'),
+  INSN(fsub_q, "DST?m", 'Q'),
+  INSN(fmul_q, "DST?m", 'Q'),
+  INSN(fdiv_q, "DST?m", 'Q'),
+  INSN(fsqrt_q, "DS?m", 'Q'),
   INSN(fmin_q, "DST", 'Q'),
   INSN(fmax_q, "DST", 'Q'),
-  INSN(fmadd_q, "DSTR", 'Q'),
-  INSN(fmsub_q, "DSTR", 'Q'),
-  INSN(fnmadd_q, "DSTR", 'Q'),
-  INSN(fnmsub_q, "DSTR", 'Q'),
+  INSN(fmadd_q, "DSTR?m", 'Q'),
+  INSN(fmsub_q, "DSTR?m", 'Q'),
+  INSN(fnmadd_q, "DSTR?m", 'Q'),
+  INSN(fnmsub_q, "DSTR?m", 'Q'),
   INSN(fsgnj_q, "DST", 'Q'),
   INSN(fsgnjn_q, "DST", 'Q'),
   INSN(fsgnjx_q, "DST", 'Q'),
-  INSN(fcvt_s_q, "DS", 'Q'),
-  INSN(fcvt_d_q, "DS", 'Q'),
+  INSN(fcvt_s_q, "DS?m", 'Q'),
+  INSN(fcvt_d_q, "DS?m", 'Q'),
   INSN(fcvt_q_s, "DS", 'Q'),
   INSN(fcvt_q_d, "DS", 'Q'),
   INSN(fcvt_q_l, "Ds", 'Q', RV64),
   INSN(fcvt_q_lu, "Ds", 'Q', RV64),
   INSN(fcvt_q_w, "Ds", 'Q'),
   INSN(fcvt_q_wu, "Ds", 'Q'),
-  INSN(fcvt_l_q, "dS", 'Q', RV64),
-  INSN(fcvt_lu_q, "dS", 'Q', RV64),
-  INSN(fcvt_w_q, "dS", 'Q'),
-  INSN(fcvt_wu_q, "dS", 'Q'),
+  INSN(fcvt_l_q, "dS?m", 'Q', RV64),
+  INSN(fcvt_lu_q, "dS?m", 'Q', RV64),
+  INSN(fcvt_w_q, "dS?m", 'Q'),
+  INSN(fcvt_wu_q, "dS?m", 'Q'),
   INSN(fclass_q, "dS", 'Q'),
   INSN(feq_q, "dST", 'Q'),
   INSN(flt_q, "dST", 'Q'),
   INSN(fle_q, "dST", 'Q'),
   // zfbfmin_insns
-  INSN(fcvt_bf16_s, "DS", EXT_ZFBFMIN),
+  INSN(fcvt_bf16_s, "DS?m", EXT_ZFBFMIN),
   INSN(fcvt_s_bf16, "DS", EXT_ZFBFMIN),
   // h_ext_insns
   INSN(hlv_b, "d(", 'H'),
@@ -3450,40 +3435,13 @@ static const char *zfinx_fmt(const char *fmt)
   static const struct { const char *f, *x; } map[] = {
     {"DST", "dst"}, {"DS", "ds"}, {"DSTR", "dstr"},
     {"dS", "ds"}, {"dST", "dst"}, {"Ds", "ds"},
+    {"DST?m", "dst?m"}, {"DS?m", "ds?m"}, {"DSTR?m", "dstr?m"},
+    {"dS?m", "ds?m"}, {"Ds?m", "ds?m"},
   };
   for (const auto& m : map)
     if (strcmp(fmt, m.f) == 0)
       return m.x;
   return fmt;
-}
-
-// Does this FP operation have an rm field (bits 14:12 not part of its
-// opcode)? Its rounding mode is then printed as an optional last operand.
-static bool has_rm(const disasm_opcode_t& op)
-{
-  switch (op.match & 0x7f) {
-    case 0x43: case 0x47: case 0x4b: case 0x4f:  // FMADD, FMSUB, FNMSUB, FNMADD
-    case 0x53:                                   // OP-FP
-      return !(op.mask & 0x7000);
-  }
-  return false;
-}
-
-// Conversions that are always exact. The rounding mode cannot change their
-// result, and software should encode RNE (f-st-ext.adoc, "Some instructions,
-// including widening conversions, have the rm field but are nevertheless
-// mathematically unaffected by the rounding mode").
-static bool rm_unaffected(const char *name)
-{
-  static const char *const exact[] = {
-    "fcvt_d_s", "fcvt_d_w", "fcvt_d_wu", "fcvt_q_s", "fcvt_q_d", "fcvt_q_w",
-    "fcvt_q_wu", "fcvt_q_l", "fcvt_q_lu", "fcvt_s_h", "fcvt_d_h", "fcvt_q_h",
-    "fcvt_s_bf16",
-  };
-  for (const char *e : exact)
-    if (strcmp(name, e) == 0)
-      return true;
-  return false;
 }
 
 void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
@@ -3505,12 +3463,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     uint32_t mask = op.mask;
     if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
     if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
-    std::vector<const arg_t*> args = parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt);
-    if (has_rm(op)) {
-      args.push_back(nullptr);  // optional
-      args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
-    }
-    add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
+    add_insn(new disasm_insn_t(op.name, op.match, mask, parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt)));
   }
 }
 
