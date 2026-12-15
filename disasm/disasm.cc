@@ -951,9 +951,9 @@ static const disasm_opcode_t all_insns[] = {
   {"unimp", uint32_t(MATCH_CSRRW|(CSR_CYCLE<<20)), 0xffffffff, ""},
   {"c.unimp", 0, 0xffff, ""},
   // prefetch_insns
-  INSN(prefetch_r, "q"),
-  INSN(prefetch_w, "q"),
-  INSN(prefetch_i, "q"),
+  INSN(prefetch_r, "q", EXT_ZICBOP),
+  INSN(prefetch_w, "q", EXT_ZICBOP),
+  INSN(prefetch_i, "q", EXT_ZICBOP),
   INSN(pause, ""),
   // base_load_store_insns
   INSN(lb, "do"),
