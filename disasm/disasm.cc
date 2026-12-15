@@ -860,6 +860,7 @@ static const arg_t *fmt_char_to_arg(char c)
 static std::vector<const arg_t *> parse_fmt(const char *fmt)
 {
   std::vector<const arg_t *> args;
+  args.reserve(strlen(fmt));
   for (const char *p = fmt; *p; p++) {
     if (*p == '?') { args.push_back(opt); continue; }
     const arg_t *a = fmt_char_to_arg(*p);
@@ -3443,6 +3444,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   for (const auto& op : all_insns) {
     if (!op.enabled(isa, strict))
       continue;
+    const bool xlen_shamt = strchr(op.fmt, '~') || strchr(op.fmt, 'h');
+    // The non-strict pass skips what the strict pass already added with the
+    // same match and mask: lookup always finds the strict entry first.
+    if (!strict && op.enabled(isa, true) && !(xlen_shamt && isa->get_max_xlen() != 64))
+      continue;
     uint32_t mask = op.mask;
     if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
     if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
@@ -3479,26 +3485,124 @@ disassembler_t::disassembler_t(const isa_parser_t *isa, bool strict)
   // custom instructions later added with add_insn have highest priority).
   for (size_t i = 0; i < HASH_SIZE+1; i++)
     std::reverse(chain[i].begin(), chain[i].end());
+
+  build_index();
 }
 
-const disasm_insn_t* disassembler_t::probe_once(insn_t insn, size_t idx) const
+void disassembler_t::build_probe_list(size_t idx)
 {
-  for (auto it = chain[idx].rbegin(); it != chain[idx].rend(); ++it)
-    if (*(*it) == insn)
-      return *it;
+  // chain[idx] in probe order, minus entries that can never match first:
+  // repeats of an earlier (match, mask), such as the non-strict pass's copies
+  // and the "(args unknown)" fallbacks, and entries whose match has bits
+  // outside their mask.
+  const auto& c = chain[idx];
+  std::vector<std::pair<uint64_t, size_t>> order;  // (mask:match, position)
+  order.reserve(c.size());
+  for (size_t i = 0; i < c.size(); i++) {
+    const disasm_insn_t* insn = c[c.size() - 1 - i];
+    if (!(insn->get_match() & ~insn->get_mask()))
+      order.push_back({uint64_t(insn->get_mask()) << 32 | insn->get_match(), i});
+  }
+  std::sort(order.begin(), order.end());
+  std::vector<bool> keep(c.size());
+  for (size_t i = 0; i < order.size(); i++)
+    if (i == 0 || order[i].first != order[i - 1].first)
+      keep[order[i].second] = true;
 
-  return NULL;
+  auto& list = probe_list[idx];
+  list.clear();
+  for (size_t i = 0; i < c.size(); i++)
+    if (keep[i]) {
+      const disasm_insn_t* insn = c[c.size() - 1 - i];
+      list.push_back({insn->get_mask(), insn->get_match(), insn});
+    }
+}
+
+void disassembler_t::build_bucket(size_t k)
+{
+  // Visit the chains in the order lookup used to probe them (opcode chain,
+  // then RVC chain) and keep the entries that can match an instruction with
+  // this key. The catch-all chain, probed last, stays out of the index:
+  // lookup() scans it on a miss. The bucket is appended to index_pool; a
+  // rebuilt bucket leaves its old range unused.
+  const uint32_t bits = key_bits(k);
+  const size_t h1 = hash(bits, MASK1), h2 = hash(bits, MASK2);
+  const size_t visit[] = {h1, h2};
+  index_bucket_t& b = index[k];
+  b.begin = index_pool.size();
+  b.sub = NO_SUB;
+  for (size_t v = 0; v < 2; v++) {
+    if (v == 1 && h2 == h1)
+      continue;
+    for (const auto& c : probe_list[visit[v]]) {
+      if (!((bits ^ c.match) & c.mask & KEY_MASK))
+        index_pool.push_back(c);
+    }
+  }
+  b.end = index_pool.size();
+  if (b.end - b.begin <= SUB_THRESHOLD)
+    return;
+
+  // Second level: bucket sort on funct7, keeping priority order within each
+  // sub-bucket. An entry that does not fix all of funct7 goes in every
+  // sub-bucket it can match.
+  const auto for_each_sub = [](const index_entry_t& e, auto&& f) {
+    const uint32_t fixed = e.match & SUB_MASK, free = ~e.mask & SUB_MASK;
+    for (uint32_t x = free; ; x = (x - 1) & free) {  // every subset of free
+      f(sub_key(fixed | x));
+      if (!x)
+        break;
+    }
+  };
+  uint32_t start[SUB_SIZE + 1] = {0};
+  size_t copies = 0;
+  for (size_t i = b.begin; i < b.end; i++)
+    for_each_sub(index_pool[i], [&](size_t s) { start[s + 1]++; copies++; });
+  // Entries that leave funct7 free would be copied into most sub-buckets.
+  if (copies > SUB_MAX_GROWTH * (b.end - b.begin))
+    return;
+  const size_t base = index_pool.size();
+  for (size_t s = 0; s < SUB_SIZE; s++)
+    start[s + 1] += start[s];
+  b.sub = index_sub.size();
+  for (size_t s = 0; s <= SUB_SIZE; s++)
+    index_sub.push_back(base + start[s]);
+  index_pool.resize(base + start[SUB_SIZE]);
+  for (size_t i = b.begin; i < b.end; i++)
+    for_each_sub(index_pool[i], [&](size_t s) { index_pool[base + start[s]++] = index_pool[i]; });
+}
+
+void disassembler_t::build_index()
+{
+  for (size_t i = 0; i < HASH_SIZE+1; i++)
+    build_probe_list(i);
+  index_pool.clear();
+  index_pool.reserve(KEY_SIZE * 8);
+  index_sub.clear();
+  index.assign(KEY_SIZE, index_bucket_t());
+  for (size_t k = 0; k < KEY_SIZE; k++)
+    build_bucket(k);
+  index_built_size = index_pool.size() + index_sub.size();
 }
 
 const disasm_insn_t* disassembler_t::lookup(insn_t insn) const
 {
-  if (auto p = probe_once(insn, hash(insn.bits(), MASK1)))
-    return p;
+  const insn_bits_t bits = insn.bits();
+  const index_bucket_t& b = index[key(bits)];
+  uint32_t begin = b.begin, end = b.end;
+  if (b.sub != NO_SUB) {
+    begin = index_sub[b.sub + sub_key(bits)];
+    end = index_sub[b.sub + sub_key(bits) + 1];
+  }
+  for (const index_entry_t *p = index_pool.data() + begin, *e = index_pool.data() + end; p != e; ++p)
+    if ((bits & p->mask) == p->match)
+      return p->insn;
 
-  if (auto p = probe_once(insn, hash(insn.bits(), MASK2)))
-    return p;
+  for (const auto& c : probe_list[HASH_SIZE])
+    if ((bits & c.mask) == c.match)
+      return c.insn;
 
-  return probe_once(insn, HASH_SIZE);
+  return NULL;
 }
 
 void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
@@ -3509,6 +3613,21 @@ void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
     HASH_SIZE;
 
   chain[idx].push_back(insn);
+
+  // After construction, refresh the buckets whose probe includes this chain
+  // (the catch-all chain is not indexed, so it only needs its probe list).
+  if (!index.empty()) {
+    build_probe_list(idx);
+    if (idx == HASH_SIZE)
+      return;
+    for (size_t k = 0; k < KEY_SIZE; k++)
+      if (hash(key_bits(k), MASK1) == idx || hash(key_bits(k), MASK2) == idx)
+        build_bucket(k);
+    // Rebuilt buckets leave their old ranges unused: compact once the index
+    // has doubled since the last full build.
+    if (index_pool.size() + index_sub.size() > 2 * index_built_size)
+      build_index();
+  }
 }
 
 disassembler_t::~disassembler_t()
