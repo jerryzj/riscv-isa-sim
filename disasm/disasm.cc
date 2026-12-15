@@ -745,12 +745,14 @@ struct disasm_opcode_t {
                     // register group: the encodings with any of them set are reserved
   uint32_t differ;  // two fields of the same width that must differ: the
                     // encodings where they are equal are reserved
+  uint32_t differ2; // a second such pair
 
   constexpr disasm_opcode_t(const char *name, uint32_t match, uint32_t mask, const char *fmt,
                             uint16_t ext = BASE, xlen_req xlen = ANY_XLEN, uint16_t ext2 = BASE,
-                            uint32_t nonzero = 0, uint32_t zero = 0, uint32_t differ = 0)
+                            uint32_t nonzero = 0, uint32_t zero = 0, uint32_t differ = 0,
+                            uint32_t differ2 = 0)
     : name(name), match(match), mask(mask), fmt(fmt), ext(ext), xlen(xlen), ext2(ext2),
-      nonzero(nonzero), zero(zero), differ(differ) {}
+      nonzero(nonzero), zero(zero), differ(differ), differ2(differ2) {}
 
   bool enabled(const isa_parser_t *isa, bool strict) const
   {
@@ -941,6 +943,10 @@ static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]:
 
 // Fields for disasm_opcode_t::differ
 static const uint32_t R1S_R2S = 0x7U << 7 | 0x7U << 2;       // Zcmp r1s' and r2s'
+// vd may not overlap a source register group: with vd equal to vs2 or vs1
+// it always does, whatever LMUL is
+static const uint32_t VD_VS2 = 0x1fU << 7 | 0x1fU << 20;
+static const uint32_t VD_VS1 = 0x1fU << 7 | 0x1fU << 15;
 
 // Fields for disasm_opcode_t::zero: a group of n vector registers must
 // start at a multiple of n
@@ -2476,19 +2482,19 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vxor_vv, "ACB?k", ANY_V),
   INSN(vxor_vx, "ACs?k", ANY_V),
   INSN(vxor_vi, "AC5?k", ANY_V),
-  INSN(vrgather_vv, "ACB?k", ANY_V),
-  INSN(vrgather_vx, "ACs?k", ANY_V),
-  INSN(vrgather_vi, "ACz?k", ANY_V),
-  INSN(vrgatherei16_vv, "ACB?k", ANY_V),
-  INSN(vslideup_vx, "ACs?k", ANY_V),
-  INSN(vslideup_vi, "ACz?k", ANY_V),
+  INSN(vrgather_vv, "ACB?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2, VD_VS1),
+  INSN(vrgather_vx, "ACs?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(vrgather_vi, "ACz?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(vrgatherei16_vv, "ACB?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2, VD_VS1),
+  INSN(vslideup_vx, "ACs?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(vslideup_vi, "ACz?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
   INSN(vslidedown_vx, "ACs?k", ANY_V),
   INSN(vslidedown_vi, "ACz?k", ANY_V),
-  {"vadc_vvm", MATCH_VADC_VVM, MASK_VADC_VVM|(1<<25), "ACBK", ANY_V},
-  {"vadc_vxm", MATCH_VADC_VXM, MASK_VADC_VXM|(1<<25), "ACsK", ANY_V},
-  {"vadc_vim", MATCH_VADC_VIM, MASK_VADC_VIM|(1<<25), "AC5K", ANY_V},
-  {"vsbc_vvm", MATCH_VSBC_VVM, MASK_VSBC_VVM|(1<<25), "ACBK", ANY_V},
-  {"vsbc_vxm", MATCH_VSBC_VXM, MASK_VSBC_VXM|(1<<25), "ACsK", ANY_V},
+  {"vadc_vvm", MATCH_VADC_VVM, MASK_VADC_VVM|(1<<25), "ACBK", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vadc_vxm", MATCH_VADC_VXM, MASK_VADC_VXM|(1<<25), "ACsK", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vadc_vim", MATCH_VADC_VIM, MASK_VADC_VIM|(1<<25), "AC5K", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vsbc_vvm", MATCH_VSBC_VVM, MASK_VSBC_VVM|(1<<25), "ACBK", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vsbc_vxm", MATCH_VSBC_VXM, MASK_VSBC_VXM|(1<<25), "ACsK", ANY_V, ANY_XLEN, BASE, NZ_RD},
   {"vmadc_vvm", MATCH_VMADC_VVM, MASK_VMADC_VVM|(1<<25), "ACBK", ANY_V},
   {"vmadc_vxm", MATCH_VMADC_VXM, MASK_VMADC_VXM|(1<<25), "ACsK", ANY_V},
   {"vmadc_vim", MATCH_VMADC_VIM, MASK_VMADC_VIM|(1<<25), "AC5K", ANY_V},
@@ -2499,9 +2505,9 @@ static const disasm_opcode_t all_insns[] = {
   {"vmsbc_vxm", MATCH_VMSBC_VXM, MASK_VMSBC_VXM|(1<<25), "ACsK", ANY_V},
   INSN(vmsbc_vv, "ACB?k", ANY_V),
   INSN(vmsbc_vx, "ACs?k", ANY_V),
-  {"vmerge_vvm", MATCH_VMERGE_VVM, MASK_VMERGE_VVM|(1<<25), "ACBK", ANY_V},
-  {"vmerge_vxm", MATCH_VMERGE_VXM, MASK_VMERGE_VXM|(1<<25), "ACsK", ANY_V},
-  {"vmerge_vim", MATCH_VMERGE_VIM, MASK_VMERGE_VIM|(1<<25), "AC5K", ANY_V},
+  {"vmerge_vvm", MATCH_VMERGE_VVM, MASK_VMERGE_VVM|(1<<25), "ACBK", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vmerge_vxm", MATCH_VMERGE_VXM, MASK_VMERGE_VXM|(1<<25), "ACsK", ANY_V, ANY_XLEN, BASE, NZ_RD},
+  {"vmerge_vim", MATCH_VMERGE_VIM, MASK_VMERGE_VIM|(1<<25), "AC5K", ANY_V, ANY_XLEN, BASE, NZ_RD},
   INSN(vmv_v_i, "A5", ANY_V),
   INSN(vmv_v_v, "AB", ANY_V),
   INSN(vmv_v_x, "As", ANY_V),
@@ -2586,7 +2592,7 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vredmin_vs, "ACB?k", ANY_V),
   INSN(vredmaxu_vs, "ACB?k", ANY_V),
   INSN(vredmax_vs, "ACB?k", ANY_V),
-  INSN(vslide1up_vx, "ACs?k", ANY_V),
+  INSN(vslide1up_vx, "ACs?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
   INSN(vslide1down_vx, "ACs?k", ANY_V),
   INSN(vmv_x_s, "dC", ANY_V),
   INSN(vcpop_m, "dC?k", ANY_V),
@@ -2598,12 +2604,12 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vsext_vf4, "AC?k", ANY_V),
   INSN(vzext_vf8, "AC?k", ANY_V),
   INSN(vsext_vf8, "AC?k", ANY_V),
-  INSN(vmsbf_m, "AC?k", ANY_V),
-  INSN(vmsof_m, "AC?k", ANY_V),
-  INSN(vmsif_m, "AC?k", ANY_V),
-  INSN(viota_m, "AC?k", ANY_V),
+  INSN(vmsbf_m, "AC?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(vmsof_m, "AC?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(vmsif_m, "AC?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
+  INSN(viota_m, "AC?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
   INSN(vid_v, "A?k", ANY_V),
-  INSN(vcompress_vm, "ACB", ANY_V),
+  INSN(vcompress_vm, "ACB", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2, VD_VS1),
   INSN(vmandn_mm, "ACB?k", ANY_V),
   INSN(vmand_mm, "ACB?k", ANY_V),
   INSN(vmor_mm, "ACB?k", ANY_V),
@@ -2703,9 +2709,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vfsgnjx_vf, "ACS?k", ANY_V),
   INSN(vfmv_f_s, "DC", ANY_V),
   INSN(vfmv_s_f, "AS", ANY_V),
-  INSN(vfslide1up_vf, "ACS?k", ANY_V),
+  INSN(vfslide1up_vf, "ACS?k", ANY_V, ANY_XLEN, BASE, 0, 0, VD_VS2),
   INSN(vfslide1down_vf, "ACS?k", ANY_V),
-  INSN(vfmerge_vfm, "ACSK", ANY_V),
+  INSN(vfmerge_vfm, "ACSK", ANY_V, ANY_XLEN, BASE, NZ_RD),
   INSN(vfmv_v_f, "AS", ANY_V),
   INSN(vmfeq_vv, "ACB?k", ANY_V),
   INSN(vmfeq_vf, "ACS?k", ANY_V),
@@ -3248,6 +3254,44 @@ static uint32_t zdinx_pair_bits(const disasm_opcode_t& op, const char *fmt)
   return bits;
 }
 
+// vm (bit 25) and vd: an encoding with both zero is a masked instruction
+// that writes v0
+static const uint32_t VM_VD = 1U << 25 | 0x1fU << 7;
+
+// "The destination vector register group for a masked vector instruction
+// cannot overlap the source mask register (v0), unless the destination
+// vector register is being written with a mask value (e.g., compares) or
+// the scalar result of a reduction. These instruction encodings are
+// reserved." This covers the rows that can be masked (fmt "A...?k" and vm
+// not fixed by the mask) of V and of the ratified extensions built on it.
+static bool masked_vd_v0_reserved(const disasm_opcode_t &op)
+{
+  if (op.fmt[0] != 'A' || !strstr(op.fmt, "?k") || (op.mask & (1U << 25)))
+    return false;
+  switch (op.ext) {
+    case ANY_V:
+      if (op.ext2 != BASE)
+        return false;
+      break;
+    case EXT_ZVBB: case EXT_ZVBC: case EXT_ZVKB:
+    case EXT_ZVFBFMIN: case EXT_ZVFBFWMA:
+      break;
+    default:
+      return false;
+  }
+  // vmsbf.m, vmsif.m and vmsof.m write a mask value, but their own text
+  // forbids a masked destination of v0 too
+  static const char *const exempt[] = {"vmadc", "vmsbc", "vmf", "vred", "vwred", "vfred", "vfwred"};
+  const char *name = op.name;
+  if (strncmp(name, "vms", 3) == 0)
+    return strncmp(name, "vmsbf", 5) == 0 || strncmp(name, "vmsif", 5) == 0 ||
+           strncmp(name, "vmsof", 5) == 0;
+  for (const char *e : exempt)
+    if (strncmp(name, e, strlen(e)) == 0)
+      return false;
+  return true;
+}
+
 void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 {
   const bool zfinx = isa->extension_enabled(EXT_ZFINX);
@@ -3281,13 +3325,19 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
     for (uint32_t z = op.zero | (zdinx_pairs ? zdinx_pair_bits(op, fmt) : 0); z; z &= z - 1)
       add_reserved(op.match | (z & -z), mask | (z & -z), mask);
-    if (op.differ) {
-      const uint32_t lo = op.differ & -op.differ;                  // lowest bit of the low field
-      const uint32_t lo_field = op.differ & ~(op.differ + lo);     // the low field
-      const uint32_t hi = (op.differ & ~lo_field) & -(op.differ & ~lo_field);
+    for (uint32_t differ : {op.differ, op.differ2}) {
+      if (!differ)
+        continue;
+      const uint32_t lo = differ & -differ;                     // lowest bit of the low field
+      const uint32_t lo_field = differ & ~(differ + lo);         // the low field
+      const uint32_t hi = (differ & ~lo_field) & -(differ & ~lo_field);
       for (uint32_t v = 0; v * lo <= lo_field; v++)
-        add_reserved(op.match | v * lo | v * hi, mask | op.differ, mask);
+        add_reserved(op.match | v * lo | v * hi, mask | differ, mask);
     }
+    // A masked vector instruction whose destination is v0 is reserved,
+    // unless it writes a mask value or a reduction's scalar result.
+    if (masked_vd_v0_reserved(op))
+      add_reserved(op.match & ~VM_VD, mask | VM_VD, mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
 }
