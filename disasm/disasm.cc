@@ -530,8 +530,9 @@ struct : public arg_t {
     auto vma = insn.v_vma() == 1 ? "ma" : "mu";
     int newType = (insn.bits() & 0x80000000) ? insn.v_zimm10() : insn.v_zimm11();
     // if bit 31 is set, this is vsetivli and there is a 10-bit vtype, else this is vsetvli and there is an 11-bit vtype
-    // If the provided vtype has reserved bits, display the hex version of the vtype instead
-    if ((newType >> 9) != 0) {
+    // If the provided vtype has reserved bits, or a reserved vsew (1xx) or
+    // vlmul (100) value, display the hex version of the vtype instead
+    if ((newType >> 9) != 0 || (newType & 0x20) || (newType & 7) == 4) {
       s << "0x" << std::hex << newType;
     } else {
       // vtype.altfmt selects the alternate format, e.g. e8alt
