@@ -935,6 +935,7 @@ static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immed
 // Fields for disasm_opcode_t::zero: a group of n vector registers must
 // start at a multiple of n
 static constexpr uint32_t VD_GROUP(unsigned n) { return (n - 1) << 7; }   // vd, vs3
+static constexpr uint32_t VS2_GROUP(unsigned n) { return (n - 1) << 20; }
 
 // Single flat opcode table (like binutils riscv_opcodes[]).
 // Entry order determines disassembly priority (first = highest after reversal).
@@ -2507,9 +2508,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(vsll_vx, "ACs?k", ANY_V),
   INSN(vsll_vi, "ACz?k", ANY_V),
   INSN(vmv1r_v, "AC", ANY_V),
-  INSN(vmv2r_v, "AC", ANY_V),
-  INSN(vmv4r_v, "AC", ANY_V),
-  INSN(vmv8r_v, "AC", ANY_V),
+  INSN(vmv2r_v, "AC", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(2) | VS2_GROUP(2)),
+  INSN(vmv4r_v, "AC", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(4) | VS2_GROUP(4)),
+  INSN(vmv8r_v, "AC", ANY_V, ANY_XLEN, BASE, 0, VD_GROUP(8) | VS2_GROUP(8)),
   INSN(vsmul_vv, "ACB?k", ANY_V),
   INSN(vsmul_vx, "ACs?k", ANY_V),
   INSN(vsrl_vv, "ACB?k", ANY_V),
