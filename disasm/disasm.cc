@@ -931,6 +931,7 @@ enum : uint32_t {
 static const uint32_t NZ_RD = 0x1fU << 7;                    // rd, or rs1 of CR-format c.jr
 static const uint32_t NZ_CI_IMM = 0x1U << 12 | 0x1fU << 2;   // CI-format immediate
 static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immediate
+static const uint32_t NZ_RLIST = 0x3U << 6;                  // Zcmp rlist[3:2]: rlist >= 4
 
 // Fields for disasm_opcode_t::zero: a group of n vector registers must
 // start at a multiple of n
@@ -1469,15 +1470,15 @@ static const disasm_opcode_t all_insns[] = {
   // zcb64_insns
   INSN(c_zext_w, "H", EXT_ZCB, RV64),
   // zcmp32_insns
-  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32),
-  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32),
+  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
+  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32, BASE, NZ_RLIST),
   // zcmp64_insns
-  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64),
-  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64),
+  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
+  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64, BASE, NZ_RLIST),
   // zcmp_common_insns
   INSN(cm_mva01s, "VO", EXT_ZCMP),
   INSN(cm_mvsa01, "VO", EXT_ZCMP),
