@@ -929,6 +929,7 @@ enum : uint32_t {
 #define INSN(code, fmt, ...) {#code, match_##code, mask_##code, fmt, __VA_ARGS__}
 
 // Fields for disasm_opcode_t::nonzero
+static const uint32_t NZ_RD = 0x1fU << 7;                    // rd, or rs1 of CR-format c.jr
 static const uint32_t NZ_CI_IMM = 0x1U << 12 | 0x1fU << 2;   // CI-format immediate
 static const uint32_t NZ_CIW_IMM = 0xffU << 5;               // CIW-format immediate
 
@@ -1402,7 +1403,7 @@ static const disasm_opcode_t all_insns[] = {
   // zca_insns
   {"c.ebreak", MATCH_C_ADD, MASK_C_ADD | MASK_RD | MASK_CRS2, "", EXT_ZCA},
   {"c.ret", MATCH_C_JR | 0x80u, MASK_C_JR | MASK_RD | MASK_CNZIMM6, "", EXT_ZCA},
-  {"c.jr", MATCH_C_JR, MASK_C_JR | MASK_CNZIMM6, "e", EXT_ZCA},
+  {"c.jr", MATCH_C_JR, MASK_C_JR | MASK_CNZIMM6, "e", EXT_ZCA, ANY_XLEN, BASE, NZ_RD},
   {"c.jalr", MATCH_C_JALR, MASK_C_JALR | MASK_CNZIMM6, "e", EXT_ZCA},
   {"c.nop", MATCH_C_ADDI, MASK_C_ADDI | MASK_RD | MASK_CNZIMM6, "", EXT_ZCA},
   {"c.addi16sp", MATCH_C_ADDI16SP, MASK_C_ADDI16SP | MASK_RD, "Nx", EXT_ZCA, ANY_XLEN, BASE, NZ_CI_IMM},
@@ -1420,7 +1421,7 @@ static const disasm_opcode_t all_insns[] = {
   INSN(c_and, "HJ", EXT_ZCA),
   INSN(c_or, "HJ", EXT_ZCA),
   INSN(c_xor, "HJ", EXT_ZCA),
-  INSN(c_lwsp, "d@", EXT_ZCA),
+  INSN(c_lwsp, "d@", EXT_ZCA, ANY_XLEN, BASE, NZ_RD),
   INSN(c_swsp, "f_", EXT_ZCA),
   INSN(c_lw, "Jc", EXT_ZCA),
   INSN(c_sw, "Jc", EXT_ZCA),
@@ -1430,13 +1431,13 @@ static const disasm_opcode_t all_insns[] = {
   // zca32_insns
   INSN(c_jal, "w", EXT_ZCA, IS_RV32),
   // zca_not32_insns
-  INSN(c_addiw, "di", EXT_ZCA, IS_RV64),
+  INSN(c_addiw, "di", EXT_ZCA, IS_RV64, BASE, NZ_RD),
   // zca64_insns
   INSN(c_addw, "HJ", EXT_ZCA, RV64),
   INSN(c_subw, "HJ", EXT_ZCA, RV64),
   // zca_ld_insns
   INSN(c_ld, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
-  INSN(c_ldsp, "dM", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
+  INSN(c_ldsp, "dM", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD, NZ_RD),
   INSN(c_sd, "Jv", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
   INSN(c_sdsp, "fg", EXT_ZCA, ANY_XLEN, IS_RV64_OR_ZCLSD),
   // zcd_insns
