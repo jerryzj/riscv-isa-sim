@@ -3192,9 +3192,43 @@ static bool rm_unaffected(const char *name)
   return false;
 }
 
+// With Zdinx on RV32, a double-precision operand is held in an even-odd
+// register pair: the bits that must be zero for the operands of this FP
+// operation that are double precision and, in fmt (the format after
+// zfinx_fmt), integer registers.
+static uint32_t zdinx_pair_bits(const disasm_opcode_t& op, const char *fmt)
+{
+  switch (op.match & 0x7f) {
+    case 0x43: case 0x47: case 0x4b: case 0x4f: case 0x53: break;
+    default: return 0;
+  }
+  const char *name = op.name;
+  const size_t len = strlen(name);
+  bool rd, src;  // whether rd, and the source operands, are double precision
+  if (strncmp(name, "fcvt_", 5) == 0) {  // fcvt_<rd type>_<rs1 type>
+    rd = strncmp(name + 5, "d_", 2) == 0;
+    src = strcmp(name + len - 2, "_d") == 0;
+  } else if (len > 2 && strcmp(name + len - 2, "_d") == 0) {
+    rd = op.fmt[0] == 'D';  // not for compares and fclass.d, whose rd is 'd'
+    src = true;
+  } else {
+    return 0;
+  }
+  uint32_t bits = rd && fmt[0] == 'd' ? 1U << 7 : 0;
+  if (src)
+    for (const char *f = fmt; *f; f++)
+      switch (*f) {
+        case 's': bits |= 1U << 15; break;
+        case 't': bits |= 1U << 20; break;
+        case 'r': bits |= 1U << 27; break;
+      }
+  return bits;
+}
+
 void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 {
   const bool zfinx = isa->extension_enabled(EXT_ZFINX);
+  const bool zdinx_pairs = isa->extension_enabled(EXT_ZDINX) && isa->get_max_xlen() == 32;
   // On RV32 a shift amount is 5 bits, so its MSB (bit 25, or bit 12 for RVC)
   // is reserved. The non-strict pass keeps accepting the XLEN=64 encodings.
   const bool rv32_shamt = strict && isa->get_max_xlen() != 64;
@@ -3211,7 +3245,8 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     uint32_t mask = op.mask;
     if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
     if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
-    std::vector<const arg_t*> args = parse_fmt(zfinx ? zfinx_fmt(op.fmt) : op.fmt);
+    const char *fmt = zfinx ? zfinx_fmt(op.fmt) : op.fmt;
+    std::vector<const arg_t*> args = parse_fmt(fmt);
     if (has_rm(op)) {
       args.push_back(nullptr);  // optional
       args.push_back(rm_unaffected(op.name) ? static_cast<const arg_t*>(&rm_exact) : &rm_opt);
@@ -3221,7 +3256,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     }
     if (op.nonzero)
       add_reserved(op.match & ~op.nonzero, mask | op.nonzero, mask);
-    for (uint32_t z = op.zero; z; z &= z - 1)
+    for (uint32_t z = op.zero | (zdinx_pairs ? zdinx_pair_bits(op, fmt) : 0); z; z &= z - 1)
       add_reserved(op.match | (z & -z), mask | (z & -z), mask);
     add_insn(new disasm_insn_t(op.name, op.match, mask, std::move(args)));
   }
