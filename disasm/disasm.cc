@@ -948,9 +948,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(sw, "tq"),
   // rv64_load_store_insns
   INSN(lwu, "do", BASE, RV64),
-  // Zilsd: ld/sd on RV32 load and store an even/odd register pair
-  INSN(ld, "do", EXT_ZILSD, IS_RV32),
-  INSN(sd, "tq", EXT_ZILSD, IS_RV32),
+  // Zilsd register pairs must start at an even rd (ld) or rs2 (sd).
+  {"ld", MATCH_LD, MASK_LD | (1u << 7), "do", EXT_ZILSD, IS_RV32},
+  {"sd", MATCH_SD, MASK_SD | (1u << 20), "tq", EXT_ZILSD, IS_RV32},
   INSN(ld, "do", BASE, RV64),
   INSN(sd, "tq", BASE, RV64),
   // zacas64_insns: amocas.q is with the other AMOs below
