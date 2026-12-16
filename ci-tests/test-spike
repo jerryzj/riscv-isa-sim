@@ -186,7 +186,7 @@ EXPECTED
 # FP rounding mode (DYN left out), fence.tso, RV32 Zilsd ld/sd and
 # Zcmp push with a valid and a reserved rlist.
 printf 'DASM(%s)\n' 00209053 0020f053 00208053 8330000f 0330000f \
-  0085b503 00c5b823 b842 b802 | \
+  0085b503 00c5b823 0085b583 00d5b823 b842 b802 | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32imaf_zca_zcmp_zilsd > "$RUN/disasm-fixes.out"
 diff -bu - "$RUN/disasm-fixes.out" <<'EXPECTED'
 fadd.s ft0, ft1, ft2, rtz
@@ -196,6 +196,16 @@ fence.tso
 fence rw,rw
 ld a0, 8(a1)
 sd a2, 16(a1)
+unknown
+unknown
 cm.push {ra}, -16
 unknown
+EXPECTED
+
+# RV64 ld/sd use single registers, so odd numbers are valid.
+printf 'DASM(%s)\n' 0085b583 00d5b823 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64i > "$RUN/disasm-rv64-ld-sd.out"
+diff -bu - "$RUN/disasm-rv64-ld-sd.out" <<'EXPECTED'
+ld a1, 8(a1)
+sd a3, 16(a1)
 EXPECTED
