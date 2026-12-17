@@ -199,3 +199,14 @@ unknown
 sha s11, s0, s3
 zip8p t1, s0, t0
 EXPECTED
+
+# P immediates: pli is signed, plui prints the unshifted imm10, and
+# sati/psati print the saturation width.
+printf 'DASM(%s)\n' b4b7281b f0b6a89b e1b9421b e753c11b | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64ip > "$RUN/disasm-p-imm.out"
+diff -bu - "$RUN/disasm-p-imm.out" <<'EXPECTED'
+pli.b a6, -73
+plui.h a7, -294
+psati.h tp, s2, 12
+sati sp, t2, 54
+EXPECTED

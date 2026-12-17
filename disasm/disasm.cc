@@ -579,19 +579,19 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    return std::to_string((int)insn.p_imm8());
+    return std::to_string((int8_t)insn.p_imm8());  // pli sign-extends it
   }
 } p_imm8;
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    return std::to_string((int)insn.p_imm10csl());
+    return std::to_string(((int)insn.p_imm10csl() ^ 0x200) - 0x200);  // signed imm10
   }
 } p_imm10csl;
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    return std::to_string((int)insn.p_imm10csr());
+    return std::to_string(((int)(insn.p_imm10csr() >> 6) ^ 0x200) - 0x200);  // imm10 before plui shifts it
   }
 } p_imm10csr;
 
@@ -624,6 +624,25 @@ struct : public arg_t {
     return std::to_string((int)insn.shamtb());
   }
 } shamtb;
+
+// sati/psati take the saturation width, which is the encoded field + 1
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return std::to_string((int)insn.shamtd() + 1);
+  }
+} sat_d;
+
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return std::to_string((int)insn.shamtw() + 1);
+  }
+} sat_w;
+
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return std::to_string((int)insn.shamth() + 1);
+  }
+} sat_h;
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
@@ -784,6 +803,10 @@ static const struct { char code; const arg_t *arg; } fmt_chars[] = {
   {'<',  &shamtw},  // 32-bit shamt
   {';',  &shamth},  // 16-bit shamt
   {':',  &shamtb},  // 8-bit  shamt
+  // Saturation widths (field + 1) for sati/psati
+  {'9', &sat_d},  // 64-bit
+  {'=', &sat_w},  // 32-bit
+  {'^', &sat_h},  // 16-bit
   // Scalar crypto arguments
   {'-', &bs},    // AES byte-select (aes32dsi, aes32esi, sm4ed, sm4ks)
   {'+', &rcon},  // AES round constant (aes64ks1i)
@@ -1639,10 +1662,10 @@ static const disasm_opcode_t all_insns[] = {
   INSN(sslai, "ds<", 'P', RV32),
   INSN(wslli, "PsZ", 'P', RV32),
   INSN(wslai, "PsZ", 'P', RV32),
-  INSN(sati, "dsZ", 'P', RV64),
+  INSN(sati, "ds9", 'P', RV64),
   INSN(usati, "dsZ", 'P', RV64),
   INSN(srari, "dsZ", 'P', RV64),
-  {"sati", MATCH_SATI_RV32, MASK_SATI_RV32, "ds<", 'P', STRICT_RV32},
+  {"sati", MATCH_SATI_RV32, MASK_SATI_RV32, "ds=", 'P', STRICT_RV32},
   {"usati", MATCH_USATI_RV32, MASK_USATI_RV32, "ds<", 'P', STRICT_RV32},
   {"srari", MATCH_SRARI_RV32, MASK_SRARI_RV32, "ds<", 'P', STRICT_RV32},
   INSN(paadd_b, "dst", 'P'),
@@ -1858,9 +1881,9 @@ static const disasm_opcode_t all_insns[] = {
   INSN(psrari_h, "ds;", 'P'),
   INSN(psrari_dh, "PQ;", 'P', RV32),
   INSN(psrari_dw, "PQ<", 'P', RV32),
-  INSN(psati_h, "ds;", 'P'),
-  INSN(psati_dh, "PQ;", 'P', RV32),
-  INSN(psati_dw, "PQ<", 'P', RV32),
+  INSN(psati_h, "ds^", 'P'),
+  INSN(psati_dh, "PQ^", 'P', RV32),
+  INSN(psati_dw, "PQ=", 'P', RV32),
   INSN(pusati_h, "ds;", 'P'),
   INSN(pusati_dh, "PQ;", 'P', RV32),
   INSN(pusati_dw, "PQ<", 'P', RV32),
@@ -2138,7 +2161,7 @@ static const disasm_opcode_t all_insns[] = {
   INSN(psrai_w, "ds<", 'P', RV64),
   INSN(psrli_w, "ds<", 'P', RV64),
   INSN(psrari_w, "ds<", 'P', RV64),
-  INSN(psati_w, "ds<", 'P', RV64),
+  INSN(psati_w, "ds=", 'P', RV64),
   INSN(pusati_w, "ds<", 'P', RV64),
   INSN(psslai_w, "ds<", 'P', RV64),
   INSN(pli_w, "d$", 'P', RV64),
