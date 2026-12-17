@@ -182,3 +182,11 @@ pwslli.h a0, a2, 31
 pwslai.b a0, a2, 8
 pwslai.h a0, a2, 16
 EXPECTED
+
+# Zcmp push with a valid rlist, and with a reserved one.
+printf 'DASM(%s)\n' b842 b802 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32i_zca_zcmp > "$RUN/disasm-zcmp-rlist.out"
+diff -bu - "$RUN/disasm-zcmp-rlist.out" <<'EXPECTED'
+cm.push {ra}, -16
+unknown
+EXPECTED

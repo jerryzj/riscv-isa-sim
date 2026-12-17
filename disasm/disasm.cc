@@ -80,15 +80,11 @@ struct : public arg_t {
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
     int rlist = insn.rvc_rlist();
-    if (rlist >= 4) {
-      switch(rlist) {
-        case 4: return "{ra}";
-        case 5: return "{ra, s0}";
-        case 15: return "{ra, s0-s11}";
-        default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
-      }
-    } else {
-      return "unsupport rlist";
+    switch(rlist) {
+      case 4: return "{ra}";
+      case 5: return "{ra, s0}";
+      case 15: return "{ra, s0-s11}";
+      default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
     }
   }
 } rvcm_pushpop_rlist;
@@ -1441,16 +1437,24 @@ static const disasm_opcode_t all_insns[] = {
   INSN(c_sh, "J/", EXT_ZCB),
   // zcb64_insns
   INSN(c_zext_w, "H", EXT_ZCB, RV64),
-  // zcmp32_insns
-  INSN(cm_push, "!2", EXT_ZCMP, IS_RV32),
-  INSN(cm_pop, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popret, "!3", EXT_ZCMP, IS_RV32),
-  INSN(cm_popretz, "!3", EXT_ZCMP, IS_RV32),
+  // zcmp32_insns: rlist 0-3 are reserved, so the rows match rlist 4-15 only
+  {"cm.push", MATCH_CM_PUSH | 0x40u, MASK_CM_PUSH | 0xc0u, "!2", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.push", MATCH_CM_PUSH | 0x80u, MASK_CM_PUSH | 0x80u, "!2", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.pop", MATCH_CM_POP | 0x40u, MASK_CM_POP | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.pop", MATCH_CM_POP | 0x80u, MASK_CM_POP | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.popret", MATCH_CM_POPRET | 0x40u, MASK_CM_POPRET | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.popret", MATCH_CM_POPRET | 0x80u, MASK_CM_POPRET | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x40u, MASK_CM_POPRETZ | 0xc0u, "!3", EXT_ZCMP, IS_RV32},  // rlist 4-7
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x80u, MASK_CM_POPRETZ | 0x80u, "!3", EXT_ZCMP, IS_RV32},  // rlist 8-15
   // zcmp64_insns
-  INSN(cm_push, "!4", EXT_ZCMP, IS_RV64),
-  INSN(cm_pop, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popret, "!8", EXT_ZCMP, IS_RV64),
-  INSN(cm_popretz, "!8", EXT_ZCMP, IS_RV64),
+  {"cm.push", MATCH_CM_PUSH | 0x40u, MASK_CM_PUSH | 0xc0u, "!4", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.push", MATCH_CM_PUSH | 0x80u, MASK_CM_PUSH | 0x80u, "!4", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.pop", MATCH_CM_POP | 0x40u, MASK_CM_POP | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.pop", MATCH_CM_POP | 0x80u, MASK_CM_POP | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.popret", MATCH_CM_POPRET | 0x40u, MASK_CM_POPRET | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.popret", MATCH_CM_POPRET | 0x80u, MASK_CM_POPRET | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x40u, MASK_CM_POPRETZ | 0xc0u, "!8", EXT_ZCMP, IS_RV64},  // rlist 4-7
+  {"cm.popretz", MATCH_CM_POPRETZ | 0x80u, MASK_CM_POPRETZ | 0x80u, "!8", EXT_ZCMP, IS_RV64},  // rlist 8-15
   // zcmp_common_insns
   INSN(cm_mva01s, "VO", EXT_ZCMP),
   INSN(cm_mvsa01, "VO", EXT_ZCMP),
