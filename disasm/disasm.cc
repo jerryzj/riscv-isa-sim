@@ -1035,6 +1035,8 @@ static const disasm_opcode_t all_insns[] = {
   INSN(dret, ""),
   INSN(mnret, "", EXT_SMRNMI),
   INSN(wfi, ""),
+  // fence.tso is fm=1000 with pred=succ=rw; rs1 and rd are ignored like FENCE's
+  {"fence.tso", 0x8330000f, 0xfff0707f, ""},
   INSN(fence, "I"),
   INSN(fence_i, ""),
   // CSR pseudo-instructions (more specific masks first)
