@@ -182,3 +182,12 @@ pwslli.h a0, a2, 31
 pwslai.b a0, a2, 8
 pwslai.h a0, a2, 16
 EXPECTED
+
+# Zvt: msettn, vtle8 and vtzero.
+printf 'DASM(%s)\n' 8805f557 1255f007 43e06157 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64gcv_zvtbase_zvt8t_zvt8e > "$RUN/disasm-zvt.out"
+diff -bu - "$RUN/disasm-zvt.out" <<'EXPECTED'
+msettn a0, a1
+vtle8 t0, (a1)
+vtzero mt1
+EXPECTED
