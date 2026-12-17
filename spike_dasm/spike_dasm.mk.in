@@ -1,7 +1,14 @@
 spike_dasm_subproject_deps = \
 	disasm \
+
+# --extension needs find_extension() from libriscv. Without dlopen, spike-dasm
+# needs only libdisasm, so it builds on hosts that cannot build the simulator.
+ifeq ($(HAVE_DLOPEN),yes)
+spike_dasm_subproject_deps += \
   softfloat \
   riscv \
+
+endif
 
 spike_dasm_srcs = \
   spike_dasm_option_parser.cc \
