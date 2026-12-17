@@ -182,3 +182,20 @@ pwslli.h a0, a2, 31
 pwslai.b a0, a2, 8
 pwslai.h a0, a2, 16
 EXPECTED
+
+# P: RV32-only pair instructions are unknown on RV64, sha is RV64-only,
+# nclipi reads an rs1 pair and zip8p prints rs2.
+printf 'DASM(%s)\n' 8627621b 647fc31b ef342d9b | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/disasm-p-rv32.out"
+diff -bu - "$RUN/disasm-p-rv32.out" <<'EXPECTED'
+addd tp, a4, sp
+nclipi t1, t5, 7
+unknown
+EXPECTED
+printf 'DASM(%s)\n' 8627621b ef342d9b f054233b | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64ip > "$RUN/disasm-p-rv64.out"
+diff -bu - "$RUN/disasm-p-rv64.out" <<'EXPECTED'
+unknown
+sha s11, s0, s3
+zip8p t1, s0, t0
+EXPECTED
