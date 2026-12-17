@@ -182,3 +182,12 @@ pwslli.h a0, a2, 31
 pwslai.b a0, a2, 8
 pwslai.h a0, a2, 16
 EXPECTED
+
+# The FP rounding mode is printed unless it is the default DYN.
+printf 'DASM(%s)\n' 00209053 0020f053 00208053 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32imaf > "$RUN/disasm-fp-rm.out"
+diff -bu - "$RUN/disasm-fp-rm.out" <<'EXPECTED'
+fadd.s ft0, ft1, ft2, rtz
+fadd.s ft0, ft1, ft2
+fadd.s ft0, ft1, ft2, rne
+EXPECTED
