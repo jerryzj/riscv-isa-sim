@@ -152,6 +152,13 @@ struct : public arg_t {
   }
 } rm;
 
+// The rm of a conversion that is always exact: RNE is the one to use
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return insn.rm() == 0 ? "" : frm_name(insn.rm());
+  }
+} rm_exact;
+
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
     return fpr_name[insn.rd()];
@@ -808,23 +815,10 @@ static void NOINLINE add_frtype_insn(disassembler_t* d, const char* name, uint32
   d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &frs1, &frs2}));
 }
 
-static void NOINLINE add_fr1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask);
-
 static void NOINLINE add_f_or_x_rtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
 {
   if (x) add_rtype_insn(d, name, match, mask);
   else add_frtype_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_f_or_x_r1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, bool x)
-{
-  if (x) add_r1type_insn(d, name, match, mask);
-  else add_fr1type_insn(d, name, match, mask);
-}
-
-static void NOINLINE add_fr1type_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
-{
-  d->add_insn(new disasm_insn_t(name, match, mask, {&frd, &frs1}));
 }
 
 static void NOINLINE add_fxtype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
@@ -838,13 +832,16 @@ static void NOINLINE add_f_or_x_fxtype_insn(disassembler_t* d, const char* name,
   else add_fxtype_insn(d, name, match, mask);
 }
 
-// An FP instruction whose rm field selects a rounding mode; it is printed
-// last, unless it is the default DYN.
-static void NOINLINE add_rm_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, std::vector<const arg_t*> args)
+// An FP instruction with an rm field, which is printed last unless it is the
+// default: DYN, or RNE for a conversion that is always exact. rm values 5 and 6
+// are reserved, so match only 0-3, 4 and 7.
+static void NOINLINE add_rm_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask, std::vector<const arg_t*> args, const arg_t* rm_arg = &rm)
 {
   args.push_back(opt);
-  args.push_back(&rm);
-  d->add_insn(new disasm_insn_t(name, match, mask, args));
+  args.push_back(rm_arg);
+  d->add_insn(new disasm_insn_t(name, match, mask | 0x4000, args));
+  d->add_insn(new disasm_insn_t(name, match | 0x4000, mask | 0x7000, args));
+  d->add_insn(new disasm_insn_t(name, match | 0x7000, mask | 0x7000, args));
 }
 
 static void NOINLINE add_xftype_insn(disassembler_t* d, const char* name, uint32_t match, uint32_t mask)
@@ -1051,7 +1048,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   #define DEFINE_FLOAD(code) add_fload_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_FSTORE(code) add_fstore_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_FRTYPE(code) add_f_or_x_rtype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
-  #define DEFINE_FR1TYPE(code) add_f_or_x_r1type_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
   #define DEFINE_FXTYPE(code) add_f_or_x_fxtype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
   #define DEFINE_FX2TYPE(code) add_f_or_x_fx2type_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
   // The _RM variants also print the rounding mode, unless it is DYN.
@@ -1065,6 +1061,12 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   #define DEFINE_FR3TYPE_RM(code) DEFINE_F_OR_X_RM(R3TYPE, code, {&frd, &frs1, &frs2, &frs3})
   #define DEFINE_FXTYPE_RM(code) DEFINE_F_OR_X_RM(R1TYPE, code, {&xrd, &frs1})
   #define DEFINE_XFTYPE_RM(code) DEFINE_F_OR_X_RM(R1TYPE, code, {&frd, &xrs1})
+  // Conversions that are always exact, whatever the rounding mode
+  #define DEFINE_R1TYPE_EXACT(code) add_rm_insn(this, #code, match_##code, mask_##code, {&xrd, &xrs1}, &rm_exact);
+  #define DEFINE_F_OR_X_EXACT(code, ...) \
+    { if (ext_enabled_strict(EXT_ZFINX)) { DEFINE_R1TYPE_EXACT(code) } else { add_rm_insn(this, #code, match_##code, mask_##code, __VA_ARGS__, &rm_exact); } }
+  #define DEFINE_FR1TYPE_EXACT(code) DEFINE_F_OR_X_EXACT(code, {&frd, &frs1})
+  #define DEFINE_XFTYPE_EXACT(code) DEFINE_F_OR_X_EXACT(code, {&frd, &xrs1})
   #define DEFINE_FXRTYPE(code) add_fxrtype_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_FLITYPE(code) add_flitype_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_XFTYPE(code) add_f_or_x_xftype_insn(this, #code, match_##code, mask_##code, ext_enabled_strict(EXT_ZFINX));
@@ -1486,10 +1488,10 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnj_d);
     DEFINE_FRTYPE(fsgnjn_d);
     DEFINE_FRTYPE(fsgnjx_d);
-    DEFINE_FR1TYPE(fcvt_d_s);
-    DEFINE_XFTYPE(fcvt_d_w);
-    DEFINE_XFTYPE(fcvt_d_wu);
-    DEFINE_XFTYPE(fcvt_d_wu);
+    DEFINE_FR1TYPE_EXACT(fcvt_d_s);
+    DEFINE_XFTYPE_EXACT(fcvt_d_w);
+    DEFINE_XFTYPE_EXACT(fcvt_d_wu);
+    DEFINE_XFTYPE_EXACT(fcvt_d_wu);
     DEFINE_FXTYPE_RM(fcvt_w_d);
     DEFINE_FXTYPE_RM(fcvt_wu_d);
     DEFINE_FXTYPE(fclass_d);
@@ -1627,10 +1629,10 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FR1TYPE_RM(fcvt_h_d);
     if (ext_enabled('Q'))
       DEFINE_FR1TYPE_RM(fcvt_h_q);
-    DEFINE_FR1TYPE(fcvt_s_h);
-    DEFINE_FR1TYPE(fcvt_d_h);
+    DEFINE_FR1TYPE_EXACT(fcvt_s_h);
+    DEFINE_FR1TYPE_EXACT(fcvt_d_h);
     if (ext_enabled('Q'))
-      DEFINE_FR1TYPE(fcvt_q_h);
+      DEFINE_FR1TYPE_EXACT(fcvt_q_h);
   }
 
   if (ext_enabled(EXT_INTERNAL_ZFH_MOVE)) {
@@ -1644,9 +1646,9 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_R1TYPE_RM(fcvt_h_s);
     DEFINE_R1TYPE_RM(fcvt_h_d);
     //DEFINE_R1TYPE(fcvt_h_q);
-    DEFINE_R1TYPE(fcvt_s_h);
-    DEFINE_R1TYPE(fcvt_d_h);
-    //DEFINE_R1TYPE(fcvt_q_h);
+    DEFINE_R1TYPE_EXACT(fcvt_s_h);
+    DEFINE_R1TYPE_EXACT(fcvt_d_h);
+    //DEFINE_R1TYPE_EXACT(fcvt_q_h);
   }
 
   if (ext_enabled(EXT_ZIBI)) {
@@ -1673,11 +1675,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FRTYPE(fsgnjx_q);
     DEFINE_FR1TYPE_RM(fcvt_s_q);
     DEFINE_FR1TYPE_RM(fcvt_d_q);
-    DEFINE_FR1TYPE(fcvt_q_s);
-    DEFINE_FR1TYPE(fcvt_q_d);
-    DEFINE_XFTYPE(fcvt_q_w);
-    DEFINE_XFTYPE(fcvt_q_wu);
-    DEFINE_XFTYPE(fcvt_q_wu);
+    DEFINE_FR1TYPE_EXACT(fcvt_q_s);
+    DEFINE_FR1TYPE_EXACT(fcvt_q_d);
+    DEFINE_XFTYPE_EXACT(fcvt_q_w);
+    DEFINE_XFTYPE_EXACT(fcvt_q_wu);
+    DEFINE_XFTYPE_EXACT(fcvt_q_wu);
     DEFINE_FXTYPE_RM(fcvt_w_q);
     DEFINE_FXTYPE_RM(fcvt_wu_q);
     DEFINE_FXTYPE(fclass_q);
@@ -1686,8 +1688,8 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_FX2TYPE(fle_q);
 
     if (xlen_eq(64)) {
-      DEFINE_XFTYPE(fcvt_q_l);
-      DEFINE_XFTYPE(fcvt_q_lu);
+      DEFINE_XFTYPE_EXACT(fcvt_q_l);
+      DEFINE_XFTYPE_EXACT(fcvt_q_lu);
       DEFINE_FXTYPE_RM(fcvt_l_q);
       DEFINE_FXTYPE_RM(fcvt_lu_q);
     }
@@ -1695,7 +1697,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 
   if (ext_enabled(EXT_ZFBFMIN)) {
     DEFINE_FR1TYPE_RM(fcvt_bf16_s);
-    DEFINE_FR1TYPE(fcvt_s_bf16);
+    DEFINE_FR1TYPE_EXACT(fcvt_s_bf16);
   }
 
   // ext-h
