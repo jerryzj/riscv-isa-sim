@@ -1386,9 +1386,12 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_ITYPE_SHIFT(bexti);
   }
 
+  if (ext_enabled(EXT_ZBKB) || ext_enabled('P')) {
+    DEFINE_RTYPE(pack);
+  }
+
   if (ext_enabled(EXT_ZBKB)) {
     DEFINE_R1TYPE(brev8);
-    DEFINE_RTYPE(pack);
     DEFINE_RTYPE(packh);
     if (xlen_eq(64)) {
       DEFINE_RTYPE(packw);
@@ -2770,7 +2773,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_RTYPE(psh1add_h);
     DEFINE_RTYPE(pssh1sadd_h);
     DEFINE_RTYPE(ppaire_b);
-    DEFINE_RTYPE(ppaire_h);
     DEFINE_RTYPE(ppaireo_b);
     DEFINE_RTYPE(ppaireo_h);
     DEFINE_RTYPE(ppairo_b);
@@ -3281,6 +3283,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
       DISASM_INSN("pusati.w", pusati_w, 0, {&xrd, &xrs1, &shamtw});
       DISASM_INSN("psslai.w", psslai_w, 0, {&xrd, &xrs1, &shamtw});
 
+      DEFINE_RTYPE(ppaire_h);  // on RV32 this is a name for pack
       DEFINE_RTYPE(sha);
       DEFINE_RTYPE(shar);
       // Zip/Unzip instructions
