@@ -1092,8 +1092,9 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   DEFINE_XSTORE(sw)
 
   if (xlen_eq_strict(32) && ext_enabled(EXT_ZILSD)) {
-    DEFINE_XLOAD(ld)
-    DEFINE_XSTORE(sd)
+    // Zilsd register pairs must start at an even rd (ld) or rs2 (sd).
+    DISASM_INSN("ld", ld, 1U << 7, {&xrd, &load_address});
+    DISASM_INSN("sd", sd, 1U << 20, {&xrs2, &store_address});
   }
 
   if (xlen_eq(64)) {
