@@ -268,3 +268,11 @@ sslai a0, a2, 31
 psati.dh a0, a2, 16
 psati.dw a0, a2, 32
 EXPECTED
+
+# PLI.B and PLI.DB use a signed 8-bit immediate.
+printf 'DASM(%s)\n' b4b7281b 34b02c1b | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/pli-b.out"
+diff -bu - "$RUN/pli-b.out" <<'EXPECTED'
+pli.b a6, -73
+pli.db s8, -80
+EXPECTED
