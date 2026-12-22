@@ -442,3 +442,14 @@ unknown
 msetmtypei e8, w0
 unknown
 EXPECTED
+
+# P includes pack; ppaire.h is a separate instruction on RV64 only.
+for isa in rv32ip rv64ip; do
+  printf 'DASM(%s)\n' 08c5c533 82c5c53b | "$INSTALL/bin/spike-dasm" --strict --isa=$isa
+done > "$RUN/disasm-p-pack.out"
+diff -bu - "$RUN/disasm-p-pack.out" <<'EXPECTED'
+pack a0, a1, a2
+unknown
+pack a0, a1, a2
+ppaire.h a0, a1, a2
+EXPECTED
