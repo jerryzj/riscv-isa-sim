@@ -1087,6 +1087,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   DEFINE_XSTORE(sh)
   DEFINE_XSTORE(sw)
 
+  if (xlen_eq_strict(32) && ext_enabled(EXT_ZILSD)) {
+    DEFINE_XLOAD(ld)
+    DEFINE_XSTORE(sd)
+  }
+
   if (xlen_eq(64)) {
     DEFINE_XLOAD(lwu)
     DEFINE_XLOAD(ld)
