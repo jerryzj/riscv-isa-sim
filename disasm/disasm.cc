@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <cstdarg>
+#include <unordered_set>
 #include <sstream>
 #include <cstdlib>
 #include <cstring>
@@ -902,6 +903,7 @@ static const arg_t *fmt_char_to_arg(char c)
 static std::vector<const arg_t *> parse_fmt(const char *fmt)
 {
   std::vector<const arg_t *> args;
+  args.reserve(strlen(fmt));
   for (const char *p = fmt; *p; p++) {
     if (*p == '?') { args.push_back(opt); continue; }
     const arg_t *a = fmt_char_to_arg(*p);
@@ -3239,6 +3241,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   for (const auto& op : all_insns) {
     if (!op.enabled(isa, strict))
       continue;
+    const bool xlen_shamt = strchr(op.fmt, '~') || strchr(op.fmt, 'h');
+    // The non-strict pass skips what the strict pass already added with the
+    // same match and mask: lookup always finds the strict entry first.
+    if (!strict && op.enabled(isa, true) && !(xlen_shamt && isa->get_max_xlen() != 64))
+      continue;
     uint32_t mask = op.mask;
     if (rv32_shamt && strchr(op.fmt, '~')) mask |= 1U << 25;
     if (rv32_shamt && strchr(op.fmt, 'h')) mask |= 1U << 12;
@@ -3285,24 +3292,44 @@ disassembler_t::disassembler_t(const isa_parser_t *isa, bool strict)
     std::reverse(chain[i].begin(), chain[i].end());
 }
 
-const disasm_insn_t* disassembler_t::probe_once(insn_t insn, size_t idx) const
+void disassembler_t::build_index() const
 {
-  for (auto it = chain[idx].rbegin(); it != chain[idx].rend(); ++it)
-    if (*(*it) == insn)
-      return *it;
+  // Each chain in probe order, without repeats of an earlier (match, mask)
+  // and entries whose match has bits outside their mask: neither can match first.
+  std::vector<index_entry_t> list[HASH_SIZE+1];
+  for (size_t idx = 0; idx <= HASH_SIZE; idx++) {
+    std::unordered_set<uint64_t> seen;
+    for (auto it = chain[idx].rbegin(); it != chain[idx].rend(); ++it) {
+      const uint32_t mask = (*it)->get_mask(), match = (*it)->get_match();
+      if (!(match & ~mask) && seen.insert(uint64_t(mask) << 32 | match).second)
+        list[idx].push_back({mask, match, *it});
+    }
+  }
 
-  return NULL;
+  // Bucket KEY_SIZE is the catch-all chain. The others take, from the opcode
+  // chain and then the RVC chain, the entries that can match their key.
+  index.assign(KEY_SIZE + 1, {});
+  index[KEY_SIZE] = std::move(list[HASH_SIZE]);
+  for (size_t k = 0; k < KEY_SIZE; k++) {
+    const uint32_t bits = (k & 0x7f) | ((k & 0x780) << 5);
+    const size_t h1 = hash(bits, MASK1), h2 = hash(bits, MASK2);
+    for (size_t v = 0; v < (h1 == h2 ? 1 : 2); v++)
+      for (const auto& e : list[v ? h2 : h1])
+        if (!((bits ^ e.match) & e.mask & 0xf07f))
+          index[k].push_back(e);
+  }
 }
 
 const disasm_insn_t* disassembler_t::lookup(insn_t insn) const
 {
-  if (auto p = probe_once(insn, hash(insn.bits(), MASK1)))
-    return p;
-
-  if (auto p = probe_once(insn, hash(insn.bits(), MASK2)))
-    return p;
-
-  return probe_once(insn, HASH_SIZE);
+  if (index.empty())
+    build_index();
+  const insn_bits_t bits = insn.bits();
+  for (size_t k : {key(bits), KEY_SIZE})
+    for (const auto& e : index[k])
+      if ((bits & e.mask) == e.match)
+        return e.insn;
+  return NULL;
 }
 
 void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
@@ -3313,6 +3340,7 @@ void NOINLINE disassembler_t::add_insn(disasm_insn_t* insn)
     HASH_SIZE;
 
   chain[idx].push_back(insn);
+  index.clear();
 }
 
 disassembler_t::~disassembler_t()

@@ -28,8 +28,8 @@ class disasm_insn_t
 {
  public:
   NOINLINE disasm_insn_t(const char* name_, uint32_t match, uint32_t mask,
-                         const std::vector<const arg_t*>& args)
-    : match(match), mask(mask), args(args)
+                         std::vector<const arg_t*> args)
+    : match(match), mask(mask), args(std::move(args))
   {
     name = name_;
     std::replace(name.begin(), name.end(), '_', '.');
@@ -47,12 +47,14 @@ class disasm_insn_t
 
   std::string to_string(insn_t insn) const
   {
-    std::string s(name);
+    std::string s;
+    s.reserve(48);
+    s += name;
 
     if (args.size())
     {
       bool next_arg_optional  = false;
-      s += std::string(std::max(1, 8 - int(name.size())), ' ');
+      s.append(std::max(1, 8 - int(name.size())), ' ');
       for (size_t i = 0; i < args.size(); i++) {
         if (args[i] == nullptr) {
           next_arg_optional = true;
@@ -87,6 +89,8 @@ class disassembler_t
   ~disassembler_t();
 
   std::string disassemble(insn_t insn) const;
+  // The first lookup() after construction or add_insn() builds the index,
+  // so do not share one disassembler_t between threads without a lock.
   const disasm_insn_t* lookup(insn_t insn) const;
 
   void add_insn(disasm_insn_t* insn);
@@ -97,7 +101,21 @@ class disassembler_t
 
   void add_instructions(const isa_parser_t* isa, bool strict);
 
-  const disasm_insn_t* probe_once(insn_t insn, size_t idx) const;
+  // Lookup index, in the spirit of binutils' riscv_hash[]: one bucket per
+  // opcode[6:0] and bits [15:12] (funct3, and the RVC funct3), listing in
+  // probe order the opcode and RVC chain entries that can match such an
+  // instruction, without repeats of an earlier (match, mask). The catch-all
+  // chain, probed last, is scanned on a miss. add_insn() empties the index,
+  // and the next lookup() builds it again.
+  struct index_entry_t {
+    uint32_t mask;
+    uint32_t match;
+    const disasm_insn_t* insn;
+  };
+  static const size_t KEY_SIZE = 1 << 11;
+  static size_t key(insn_bits_t insn) { return (insn & 0x7f) | ((insn >> 5) & 0x780); }
+  mutable std::vector<std::vector<index_entry_t>> index;  // empty: not built
+  void build_index() const;
 
   static const unsigned int MASK1 = 0x7f;
   static const unsigned int MASK2 = 0xe003;
