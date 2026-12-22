@@ -268,3 +268,39 @@ sslai a0, a2, 31
 psati.dh a0, a2, 16
 psati.dw a0, a2, 32
 EXPECTED
+
+# Zvt: msettn, vtle8 and vtzero.
+printf 'DASM(%s)\n' 8805f557 1255f007 43e06157 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64gcv_zvtbase_zvt8t_zvt8e > "$RUN/disasm-zvt.out"
+diff -bu - "$RUN/disasm-zvt.out" <<'EXPECTED'
+msettn a0, a1
+vtle8 t0, (a1)
+vtzero mt1
+EXPECTED
+
+# Zvt strict gating: vtle8/16/32/64, vtfmm.tvv and vtfmm.alt.tvv.  Zvtbase alone
+# provides only the 32-bit load; Zvtfmm and Zvtbf16fmm each provide one vtfmm form.
+for ext in zvtbase zvtfmm zvtbf16fmm; do
+  printf 'DASM(%s)\n' 1255f007 3255f007 5255f007 7255f007 f2881077 f28810f7 | \
+    "$INSTALL/bin/spike-dasm" --strict --isa=rv64gcv_$ext
+done > "$RUN/disasm-zvt-gating.out"
+diff -bu - "$RUN/disasm-zvt-gating.out" <<'EXPECTED'
+unknown
+unknown
+vtle32 t0, (a1)
+unknown
+unknown
+unknown
+unknown
+unknown
+vtle32 t0, (a1)
+unknown
+vtfmm.tvv mt0, v8, v16
+unknown
+unknown
+vtle16 t0, (a1)
+vtle32 t0, (a1)
+unknown
+unknown
+vtfmm.alt.tvv mt0, v8, v16
+EXPECTED

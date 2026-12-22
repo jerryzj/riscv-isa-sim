@@ -494,6 +494,23 @@ struct : public arg_t {
   }
 } bdota_ci;
 
+// Zvt: matrix tile number in rd[4:1] (rd[4:2] for 3-bit forms, whose rd[1] is 0)
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    return "mt" + std::to_string(insn.rd() >> 1);
+  }
+} mtd;
+
+// Zvt msetmtypei: eM[alt], wN: SEW, altfmt (bit 28), and
+// TWIDEN = mtwiden ? 1 << (mtwiden - 1) : 0
+struct : public arg_t {
+  std::string to_string(insn_t insn) const override {
+    unsigned mtwiden = insn.rs1() & 3;
+    return "e" + std::to_string(insn.v_sew()) + ((insn.bits() >> 28) & 1 ? "alt" : "") +
+           ", w" + std::to_string(mtwiden ? 1 << (mtwiden - 1) : 0);
+  }
+} msetmtypei_arg;
+
 struct : public arg_t {
   std::string to_string(insn_t UNUSED insn) const override {
     return "v0";
@@ -680,6 +697,8 @@ enum : uint16_t {
   ZVKNHA_OR_ZVKNHB,
   ZVQWBDOTA8I_OR_16I,
   ZVQWDOTA8I_OR_16I,
+  ZVT_FMM,                      // any extension that provides vtfmm.tvv
+  ZVT_FMM_ALT,                  // any extension that provides vtfmm.alt.tvv
   // also checked by the non-strict pass:
   ZICFISS_ON,                   // Zicfiss reuses Zimop/Zcmop encodings
   NO_ZICFISS,
@@ -705,6 +724,9 @@ static bool requirement_met(unsigned r, const isa_parser_t *isa, bool s)
     case ZVKNHA_OR_ZVKNHB:   return on(EXT_ZVKNHA) || on(EXT_ZVKNHB) || !s;
     case ZVQWBDOTA8I_OR_16I: return on(EXT_ZVQWBDOTA8I) || on(EXT_ZVQWBDOTA16I) || !s;
     case ZVQWDOTA8I_OR_16I:  return on(EXT_ZVQWDOTA8I) || on(EXT_ZVQWDOTA16I) || !s;
+    case ZVT_FMM:            return on(EXT_ZVTFMM) || on(EXT_ZVTDMM) || on(EXT_ZVTFP16FMM) ||
+                                    on(EXT_ZVTOFP8FMM) || !s;
+    case ZVT_FMM_ALT:        return on(EXT_ZVTBF16FMM) || on(EXT_ZVTOFP8FMM) || !s;
     case ZICFISS_ON:         return on(EXT_ZICFISS);
     case NO_ZICFISS:         return !on(EXT_ZICFISS);
     case IS_RV64_OR_ZCLSD:   return isa->get_max_xlen() == 64 || on(EXT_ZCLSD);
@@ -766,6 +788,8 @@ static const struct { char code; const arg_t *arg; } fmt_chars[] = {
   {'C', &vs2},    // vs2  — VECTOR source 2
   {'[', &bdota_vs2}, // vs2 group base (Zvbdota)
   {']', &bdota_ci},  // ci field (Zvbdota)
+  {'{', &mtd},             // matrix tile number (Zvt)
+  {'}', &msetmtypei_arg},  // eM[alt], wN (Zvt msetmtypei)
   {'G', &vs3},    // vs3  — VECTOR source 3 (VECTOR store data)
   // P-extension register pairs (even-numbered registers)
   {'P', &xrd_p},  // rdp  — integer register pair destination
@@ -2399,6 +2423,30 @@ static const disasm_opcode_t all_insns[] = {
   INSN(mop_rr_5, "dst", EXT_ZIMOP),
   INSN(mop_rr_6, "dst", EXT_ZIMOP),
   INSN(mop_rr_7, "dst", EXT_ZIMOP),
+
+  // Zvt goes before the vector loads/stores: vtle*/vtse* reuse the reserved
+  // mew=1 encodings that the vle*/vse* rows below also match.
+  INSN(msettn, "ds", EXT_ZVTBASE),
+  INSN(msettm, "ds", EXT_ZVTBASE),
+  INSN(msettk, "ds", EXT_ZVTBASE),
+  INSN(msetmtype, "st", EXT_ZVTBASE),
+  INSN(msetmtypei, "}", EXT_ZVTBASE),
+  INSN(vtle8, "t(", EXT_ZVT8E),
+  INSN(vtle16, "t(", EXT_ZVT16E),
+  INSN(vtle32, "t(", EXT_ZVTBASE),
+  INSN(vtle64, "t(", EXT_ZVT64E),
+  INSN(vtse8, "t(", EXT_ZVT8E),
+  INSN(vtse16, "t(", EXT_ZVT16E),
+  INSN(vtse32, "t(", EXT_ZVTBASE),
+  INSN(vtse64, "t(", EXT_ZVT64E),
+  INSN(vtmv_v_t, "As", EXT_ZVTBASE),
+  INSN(vtmv_t_v, "sC", EXT_ZVTBASE),
+  INSN(vtzero, "{", EXT_ZVTBASE),
+  INSN(vtdiscard, "", EXT_ZVTBASE),
+  INSN(vtfmm_tvv, "{CB", ZVT_FMM),
+  INSN(vtfmm_alt_tvv, "{CB", ZVT_FMM_ALT),
+  INSN(vtmmu_tvv, "{CB", EXT_ZVTI8I32MM),
+  INSN(vtmms_tvv, "{CB", EXT_ZVTI8I32MM),
 
   // VECTOR instructions (has_any_vector)
   INSN(vsetivli, "dzW", ANY_V),
