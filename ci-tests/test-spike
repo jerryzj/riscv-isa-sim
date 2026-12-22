@@ -284,3 +284,11 @@ diff -bu - "$RUN/disasm-zcmp-rlist.out" <<'EXPECTED'
 cm.push {ra}, -16
 unknown
 EXPECTED
+
+# fence.tso, and an ordinary fence rw,rw.
+printf 'DASM(%s)\n' 8330000f 0330000f | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32i > "$RUN/disasm-fence-tso.out"
+diff -bu - "$RUN/disasm-fence-tso.out" <<'EXPECTED'
+fence.tso
+fence rw,rw
+EXPECTED
