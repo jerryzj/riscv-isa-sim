@@ -428,6 +428,7 @@ private:
   void enter_critical_error_state();
 
   void debug_output_log(std::stringstream *s); // either output to interactive user or write to log file
+  void debug_output_log(const std::string& s);
 
   friend class mmu_t;
   friend class clint_t;

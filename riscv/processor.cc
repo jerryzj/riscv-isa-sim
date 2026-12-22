@@ -423,11 +423,15 @@ void processor_t::enter_critical_error_state()
 
 void processor_t::debug_output_log(std::stringstream *s)
 {
+  debug_output_log(s->str());
+}
+
+void processor_t::debug_output_log(const std::string& s)
+{
   if (log_file == stderr) {
-    std::ostream out(sout_.rdbuf());
-    out << s->str(); // handles command line options -d -s -l
+    sout_.rdbuf()->sputn(s.data(), s.size()); // handles command line options -d -s -l
   } else {
-    fputs(s->str().c_str(), log_file); // handles command line option --log
+    fputs(s.c_str(), log_file); // handles command line option --log
   }
 }
 
@@ -652,28 +656,30 @@ void processor_t::disasm(insn_t insn)
 {
   uint64_t bits = insn.bits();
   if (last_pc != state.pc || last_bits != bits) {
-    std::stringstream s;  // first put everything in a string, later send it to output
+    std::string s;  // first put everything in a string, later send it to output
+    char buf[80];
 
     const char* sym = get_symbol(state.pc);
-    if (sym != nullptr)
-    {
-      s << "core " << std::dec << std::setfill(' ') << std::setw(3) << id
-        << ": >>>>  " << sym << std::endl;
+    if (sym != nullptr) {
+      snprintf(buf, sizeof buf, "core %3" PRIu32 ": >>>>  ", id);
+      s += buf;
+      s += sym;
+      s += '\n';
     }
 
     if (executions != 1) {
-      s << "core " << std::dec << std::setfill(' ') << std::setw(3) << id
-        << ": Executed " << executions << " times" << std::endl;
+      snprintf(buf, sizeof buf, "core %3" PRIu32 ": Executed %" PRIu64 " times\n", id, executions);
+      s += buf;
     }
 
     unsigned max_xlen = isa.get_max_xlen();
+    snprintf(buf, sizeof buf, "core %3" PRIu32 ": 0x%0*" PRIx64 " (0x%08" PRIx64 ") ",
+             id, int(max_xlen / 4), zext(state.pc, max_xlen), bits);
+    s += buf;
+    s += disassembler->disassemble(insn);
+    s += '\n';
 
-    s << "core " << std::dec << std::setfill(' ') << std::setw(3) << id
-      << std::hex << ": 0x" << std::setfill('0') << std::setw(max_xlen / 4)
-      << zext(state.pc, max_xlen) << " (0x" << std::setw(8) << bits << ") "
-      << disassembler->disassemble(insn) << std::endl;
-
-    debug_output_log(&s);
+    debug_output_log(s);
 
     last_pc = state.pc;
     last_bits = bits;
