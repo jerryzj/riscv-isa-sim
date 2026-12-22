@@ -268,3 +268,11 @@ sslai a0, a2, 31
 psati.dh a0, a2, 16
 psati.dw a0, a2, 32
 EXPECTED
+
+# RV32 Zilsd ld and sd.
+printf 'DASM(%s)\n' 0085b503 00c5b823 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32i_zilsd > "$RUN/disasm-zilsd.out"
+diff -bu - "$RUN/disasm-zilsd.out" <<'EXPECTED'
+ld a0, 8(a1)
+sd a2, 16(a1)
+EXPECTED
