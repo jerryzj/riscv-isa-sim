@@ -579,7 +579,7 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    return std::to_string((int)insn.p_imm8());
+    return std::to_string((int8_t)insn.p_imm8());  // pli.b/pli.db sign-extend it
   }
 } p_imm8;
 
