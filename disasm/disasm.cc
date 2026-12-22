@@ -78,15 +78,11 @@ struct : public arg_t {
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
     int rlist = insn.rvc_rlist();
-    if (rlist >= 4) {
-      switch(rlist) {
-        case 4: return "{ra}";
-        case 5: return "{ra, s0}";
-        case 15: return "{ra, s0-s11}";
-        default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
-      }
-    } else {
-      return "unsupport rlist";
+    switch(rlist) {
+      case 4: return "{ra}";
+      case 5: return "{ra, s0}";
+      case 15: return "{ra, s0-s11}";
+      default: return "{ra, s0-s" + std::to_string(rlist - 5)+'}';
     }
   }
 } rvcm_pushpop_rlist;
@@ -1805,16 +1801,20 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   }
 
   if (ext_enabled(EXT_ZCMP)) {
+    // rlist (bits 7:4) values 0-3 are reserved, so match only 4-7 and 8-15.
+    #define DISASM_ZCMP_PUSHPOP(name, code, ...) \
+      add_insn(new disasm_insn_t(name, match_##code | 0x40, mask_##code | 0xc0, __VA_ARGS__)); \
+      add_insn(new disasm_insn_t(name, match_##code | 0x80, mask_##code | 0x80, __VA_ARGS__));
     if (xlen_eq_strict(32)) {
-      DISASM_INSN("cm.push", cm_push, 0, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_32});
-      DISASM_INSN("cm.pop", cm_pop, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
-      DISASM_INSN("cm.popret", cm_popret, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
-      DISASM_INSN("cm.popretz", cm_popretz, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
+      DISASM_ZCMP_PUSHPOP("cm.push", cm_push, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_32});
+      DISASM_ZCMP_PUSHPOP("cm.pop", cm_pop, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
+      DISASM_ZCMP_PUSHPOP("cm.popret", cm_popret, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
+      DISASM_ZCMP_PUSHPOP("cm.popretz", cm_popretz, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_32});
     } else {
-      DISASM_INSN("cm.push", cm_push, 0, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_64});
-      DISASM_INSN("cm.pop", cm_pop, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
-      DISASM_INSN("cm.popret", cm_popret, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
-      DISASM_INSN("cm.popretz", cm_popretz, 0, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
+      DISASM_ZCMP_PUSHPOP("cm.push", cm_push, {&rvcm_pushpop_rlist, &rvcm_push_stack_adj_64});
+      DISASM_ZCMP_PUSHPOP("cm.pop", cm_pop, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
+      DISASM_ZCMP_PUSHPOP("cm.popret", cm_popret, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
+      DISASM_ZCMP_PUSHPOP("cm.popretz", cm_popretz, {&rvcm_pushpop_rlist, &rvcm_pop_stack_adj_64});
     }
 
     DISASM_INSN("cm.mva01s", cm_mva01s, 0, {&rvc_r1s, &rvc_r2s});
