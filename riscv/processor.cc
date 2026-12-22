@@ -628,7 +628,8 @@ void processor_t::take_trigger_action(triggers::action_t action, reg_t breakpoin
 
 const char* processor_t::get_symbol(uint64_t addr)
 {
-  return sim->get_symbol(addr);
+  // On RV32 the pc is usually sign-extended, but ELF symbols are zero-extended
+  return sim->get_symbol(zext(addr, isa.get_max_xlen()));
 }
 
 void processor_t::check_if_lpad_required()
