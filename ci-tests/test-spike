@@ -378,3 +378,22 @@ unknown
 sha s11, s0, s3
 zip8p t1, s0, t0
 EXPECTED
+
+# vtle8/vtse16 with rs2 = zero, s0 and a6 have the rs2 values of vle, vl1r and
+# vleff.  Without the extension they are unknown, not a reserved-EEW vector insn.
+for opts in "--strict --isa=rv64gcv" "--isa=rv64gcv"; do
+  printf 'DASM(%s)\n' 1205f007 1285f007 1305f007 3205f027 1005f007 | \
+    "$INSTALL/bin/spike-dasm" $opts
+done > "$RUN/disasm-zvt-rs2.out"
+diff -bu - "$RUN/disasm-zvt-rs2.out" <<'EXPECTED'
+unknown
+unknown
+unknown
+unknown
+unknown
+vtle8 zero, (a1)
+vtle8 s0, (a1)
+vtle8 a6, (a1)
+vtse16 zero, (a1)
+unknown
+EXPECTED
