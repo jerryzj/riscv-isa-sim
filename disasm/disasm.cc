@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <cstdarg>
+#include <charconv>
 #include <sstream>
 #include <cstdlib>
 // For std::reverse:
@@ -20,6 +21,13 @@
 // If the result of converting the next arg to a string is ""
 // then it will not be printed.
 static const arg_t* opt = nullptr;
+
+// Lower-case hex digits, as std::hex prints them
+static std::string hex(uint64_t v)
+{
+  char buf[16];
+  return std::string(buf, std::to_chars(buf, buf + sizeof buf, v, 16).ptr);
+}
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
@@ -207,9 +215,7 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    std::stringstream s;
-    s << std::hex << "0x" << ((uint32_t)insn.u_imm() >> 12);
-    return s.str();
+    return "0x" + hex((uint32_t)insn.u_imm() >> 12);
   }
 } bigimm;
 
@@ -277,11 +283,8 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    std::stringstream s;
     int32_t target = insn.uj_imm();
-    char sign = target >= 0 ? '+' : '-';
-    s << "pc " << sign << std::hex << " 0x" << abs(target);
-    return s.str();
+    return std::string(target >= 0 ? "pc + 0x" : "pc - 0x") + hex(abs(target));
   }
 } jump_target;
 
@@ -383,9 +386,7 @@ struct : public arg_t {
 
 struct : public arg_t {
   std::string to_string(insn_t insn) const override {
-    std::stringstream s;
-    s << std::hex << "0x" << ((uint32_t)insn.rvc_imm() << 12 >> 12);
-    return s.str();
+    return "0x" + hex((uint32_t)insn.rvc_imm() << 12 >> 12);
   }
 } rvc_uimm;
 
