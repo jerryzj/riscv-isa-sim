@@ -432,3 +432,13 @@ fcvt.d.s fa0, fa1, rtz
 unknown
 fcvt.d.s fa0, fa1, dyn
 EXPECTED
+
+# msetmtype and msetmtypei are only defined with rd = 0.
+printf 'DASM(%s)\n' 8455f057 8455f0d7 88407057 884070d7 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64gcv_zvtbase > "$RUN/disasm-zvt-rd.out"
+diff -bu - "$RUN/disasm-zvt-rd.out" <<'EXPECTED'
+msetmtype a1, t0
+unknown
+msetmtypei e8, w0
+unknown
+EXPECTED
