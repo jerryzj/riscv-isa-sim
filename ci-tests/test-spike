@@ -388,6 +388,20 @@ unknown
 c.mul s0, s1
 EXPECTED
 
+# aes64ks1i with rnum above 10 is reserved.
+printf 'DASM(%s)\n' 31059513 31759513 31859513 31959513 31a59513 31b59513 31c59513 31f59513 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64i_zkne > "$RUN/disasm-aes64ks1i.out"
+diff -bu - "$RUN/disasm-aes64ks1i.out" <<'EXPECTED'
+aes64ks1i a0, a1, 0
+aes64ks1i a0, a1, 7
+aes64ks1i a0, a1, 8
+aes64ks1i a0, a1, 9
+aes64ks1i a0, a1, 10
+unknown
+unknown
+unknown
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"

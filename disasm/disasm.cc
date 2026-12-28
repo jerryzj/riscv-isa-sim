@@ -2440,6 +2440,9 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   }
 
   if ((ext_enabled(EXT_ZKND) || ext_enabled(EXT_ZKNE)) && xlen_eq(64)) {
+    // rnum (bits 23:20) must be at most 10
+    RESERVED_INSN(aes64ks1i, 0xbU << 20, 0);
+    RESERVED_INSN(aes64ks1i, 0xcU << 20, 0);
     DISASM_INSN("aes64ks1i", aes64ks1i, 0, {&xrd, &xrs1, &rcon});
     DEFINE_RTYPE(aes64ks2);
   }
