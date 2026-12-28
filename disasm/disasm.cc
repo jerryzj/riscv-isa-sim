@@ -1019,6 +1019,10 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   // explicit per-instruction disassembly
   #define DISASM_INSN(name, code, extra, ...) \
     add_insn(new disasm_insn_t(name, match_##code, mask_##code | (extra), __VA_ARGS__));
+  // Encodings of code that are reserved: those with these bits set and these clear.
+  // Add them before code, and before others that would match them instead.
+  #define RESERVED_INSN(code, set, clear) \
+    add_insn(new disasm_insn_t("unknown", match_##code | (set), mask_##code | (set) | (clear), {}));
   #define DEFINE_NOARG(code) add_noarg_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_RTYPE(code) add_rtype_insn(this, #code, match_##code, mask_##code);
   #define DEFINE_R1TYPE(code) add_r1type_insn(this, #code, match_##code, mask_##code);
@@ -1725,6 +1729,12 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 
   // ext-c
   if (ext_enabled(EXT_ZCA)) {
+    // A register or immediate of 0 is reserved for these.
+    RESERVED_INSN(c_jr, 0, mask_rd | mask_rvc_imm);
+    RESERVED_INSN(c_addi16sp, 0, mask_rd | mask_rvc_imm);
+    RESERVED_INSN(c_addi4spn, 0, 0xffU << 5);
+    RESERVED_INSN(c_lwsp, 0, mask_rd);
+
     DISASM_INSN("c.ebreak", c_add, mask_rd | mask_rvc_rs2, {});
     add_insn(new disasm_insn_t("c.ret", match_c_jr | match_rd_ra, mask_c_jr | mask_rd | mask_rvc_imm, {}));
     DISASM_INSN("c.jr", c_jr, mask_rvc_imm, {&rvc_rs1});
@@ -1733,7 +1743,11 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DISASM_INSN("c.addi16sp", c_addi16sp, mask_rd, {&rvc_sp, &rvc_addi16sp_imm});
     DISASM_INSN("c.addi4spn", c_addi4spn, 0, {&rvc_rs2s, &rvc_sp, &rvc_addi4spn_imm});
     DISASM_INSN("c.li", c_li, 0, {&xrd, &rvc_imm});
-    DISASM_INSN("c.lui", c_lui, 0, {&xrd, &rvc_uimm});
+    // An immediate of 0 is reserved for c.lui too, but some of those encodings are
+    // c.mop.n, which a reserved entry would hide. Match c.lui only if one of its
+    // immediate bits is set; without --strict the rest print "(args unknown)".
+    for (uint32_t bit : {1U << 2, 1U << 3, 1U << 4, 1U << 5, 1U << 6, 1U << 12})
+      add_insn(new disasm_insn_t("c.lui", match_c_lui | bit, mask_c_lui | bit, {&xrd, &rvc_uimm}));
     DISASM_INSN("c.addi", c_addi, 0, {&xrd, &rvc_imm});
     // On RV32 the shift amount is 5 bits, so bit 12 is reserved.
     const uint32_t rvc_shamt_msb = xlen_eq(64) ? 0 : mask_rvc_shamt_msb;
@@ -1757,6 +1771,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     if (xlen_eq_strict(32)) {
       DISASM_INSN("c.jal", c_jal, 0, {&rvc_jump_target});
     } else {
+      RESERVED_INSN(c_addiw, 0, mask_rd);
       DISASM_INSN("c.addiw", c_addiw, 0, {&xrd, &rvc_imm});
     }
 
@@ -1766,6 +1781,7 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     }
 
     if (xlen_eq_strict(64) || ext_enabled_strict(EXT_ZCLSD)) {
+      RESERVED_INSN(c_ldsp, 0, mask_rd);
       DISASM_INSN("c.ld", c_ld, 0, {&rvc_rs2s, &rvc_ld_address});
       DISASM_INSN("c.ldsp", c_ldsp, 0, {&xrd, &rvc_ldsp_address});
       DISASM_INSN("c.sd", c_sd, 0, {&rvc_rs2s, &rvc_ld_address});

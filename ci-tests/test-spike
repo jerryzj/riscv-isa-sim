@@ -220,6 +220,62 @@ diff -bu - "$RUN/pli-rv64.out" <<'EXPECTED'
 pli.w a0, -255
 EXPECTED
 
+# Compressed instructions with a zero immediate or register field that must not be
+# zero are reserved.  Zcmop reuses some of the c.lui ones.
+printf 'DASM(%s)\n' 0004 0044 6101 6105 6501 6505 4002 4082 6002 6082 8002 8502 2001 2081 6081 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64ic_zcmop > "$RUN/disasm-rvc-zero.out"
+diff -bu - "$RUN/disasm-rvc-zero.out" <<'EXPECTED'
+unknown
+c.addi4spn s1, sp, 4
+unknown
+c.addi16sp sp, 32
+unknown
+c.lui a0, 0x1
+unknown
+c.lwsp ra, 0(sp)
+unknown
+c.ldsp ra, 0(sp)
+unknown
+c.jr a0
+unknown
+c.addiw ra, 0
+c.mop.1
+EXPECTED
+
+# Their neighbors are HINTs or other instructions, and print with or without --strict.
+# The reserved c.ldsp must not print as the RV32-only c.flwsp.  Without --strict, c.lui
+# with a zero immediate prints as c.mop.n or without operands.
+for opt in --strict ""; do
+  printf 'DASM(%s)\n' 0000 0001 4001 6005 8006 9006 8082 9082 9002 6002 6081 6501 | \
+    "$INSTALL/bin/spike-dasm" $opt --isa=rv64ic
+done > "$RUN/disasm-rvc-neighbors.out"
+diff -bu - "$RUN/disasm-rvc-neighbors.out" <<'EXPECTED'
+c.unimp
+c.nop
+c.li zero, 0
+c.lui zero, 0x1
+c.mv zero, ra
+c.add zero, ra
+c.ret
+c.jalr ra
+c.ebreak
+unknown
+unknown
+unknown
+c.unimp
+c.nop
+c.li zero, 0
+c.lui zero, 0x1
+c.mv zero, ra
+c.add zero, ra
+c.ret
+c.jalr ra
+c.ebreak
+unknown
+c.mop.1
+c.lui (args unknown)
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"
