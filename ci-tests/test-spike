@@ -332,6 +332,23 @@ unknown
 unknown
 EXPECTED
 
+# amocas.b and amocas.h need both Zabha and Zacas.
+for ext in zabha zacas zabha_zacas; do
+  printf 'DASM(%s)\n' 28c5852f 28c5952f 00c5852f | \
+    "$INSTALL/bin/spike-dasm" --strict --isa=rv64ia_$ext
+done > "$RUN/disasm-amocas-bh.out"
+diff -bu - "$RUN/disasm-amocas-bh.out" <<'EXPECTED'
+unknown
+unknown
+amoadd.b a0, a2, (a1)
+unknown
+unknown
+unknown
+amocas.b a0, a2, (a1)
+amocas.h a0, a2, (a1)
+amoadd.b a0, a2, (a1)
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"

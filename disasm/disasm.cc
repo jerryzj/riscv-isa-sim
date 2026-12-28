@@ -1163,7 +1163,6 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_XAMO(amomax_b)
     DEFINE_XAMO(amominu_b)
     DEFINE_XAMO(amomaxu_b)
-    DEFINE_XAMO(amocas_b)
     DEFINE_XAMO(amoadd_h)
     DEFINE_XAMO(amoswap_h)
     DEFINE_XAMO(amoand_h)
@@ -1173,6 +1172,10 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
     DEFINE_XAMO(amomax_h)
     DEFINE_XAMO(amominu_h)
     DEFINE_XAMO(amomaxu_h)
+  }
+
+  if (ext_enabled(EXT_ZABHA) && ext_enabled(EXT_ZACAS)) {
+    DEFINE_XAMO(amocas_b)
     DEFINE_XAMO(amocas_h)
   }
 
