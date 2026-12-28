@@ -1824,14 +1824,18 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 
   if (ext_enabled(EXT_ZCB)) {
     DISASM_INSN("c.zext.b", c_zext_b, 0, {&rvc_rs1s});
-    DISASM_INSN("c.sext.b", c_sext_b, 0, {&rvc_rs1s});
-    DISASM_INSN("c.zext.h", c_zext_h, 0, {&rvc_rs1s});
-    DISASM_INSN("c.sext.h", c_sext_h, 0, {&rvc_rs1s});
-    if (xlen_eq(64)) {
+    if (ext_enabled(EXT_ZBB)) {
+      DISASM_INSN("c.sext.b", c_sext_b, 0, {&rvc_rs1s});
+      DISASM_INSN("c.zext.h", c_zext_h, 0, {&rvc_rs1s});
+      DISASM_INSN("c.sext.h", c_sext_h, 0, {&rvc_rs1s});
+    }
+    if (xlen_eq(64) && ext_enabled(EXT_ZBA)) {
       DISASM_INSN("c.zext.w", c_zext_w, 0, {&rvc_rs1s});
     }
     DISASM_INSN("c.not", c_not, 0, {&rvc_rs1s});
-    DISASM_INSN("c.mul", c_mul, 0, {&rvc_rs1s, &rvc_rs2s});
+    if (ext_enabled('M') || ext_enabled(EXT_ZMMUL)) {
+      DISASM_INSN("c.mul", c_mul, 0, {&rvc_rs1s, &rvc_rs2s});
+    }
     DISASM_INSN("c.lbu", c_lbu, 0, {&rvc_rs2s, &rvb_b_address});
     DISASM_INSN("c.lhu", c_lhu, 0, {&rvc_rs2s, &rvb_h_address});
     DISASM_INSN("c.lh", c_lh, 0, {&rvc_rs2s, &rvb_h_address});

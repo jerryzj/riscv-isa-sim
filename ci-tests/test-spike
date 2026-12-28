@@ -349,6 +349,45 @@ amocas.h a0, a2, (a1)
 amoadd.b a0, a2, (a1)
 EXPECTED
 
+# Some Zcb instructions also need Zbb (c.sext.b, c.zext.h, c.sext.h), Zba
+# (c.zext.w), and M or Zmmul (c.mul); c.zext.b does not.
+for isa in rv64i_zcb rv64i_zcb_zbb rv64i_zcb_zba rv64i_zcb_zmmul rv64im_zcb; do
+  printf 'DASM(%s)\n' 9c61 9c65 9c69 9c6d 9c71 9c45 | \
+    "$INSTALL/bin/spike-dasm" --strict --isa=$isa
+done > "$RUN/disasm-zcb.out"
+diff -bu - "$RUN/disasm-zcb.out" <<'EXPECTED'
+c.zext.b s0
+unknown
+unknown
+unknown
+unknown
+unknown
+c.zext.b s0
+c.sext.b s0
+c.zext.h s0
+c.sext.h s0
+unknown
+unknown
+c.zext.b s0
+unknown
+unknown
+unknown
+c.zext.w s0
+unknown
+c.zext.b s0
+unknown
+unknown
+unknown
+unknown
+c.mul s0, s1
+c.zext.b s0
+unknown
+unknown
+unknown
+unknown
+c.mul s0, s1
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"
