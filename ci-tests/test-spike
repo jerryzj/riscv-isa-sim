@@ -314,6 +314,24 @@ c.ldsp ra, 0(sp)
 c.sdsp ra, 0(sp)
 EXPECTED
 
+# amocas.d on RV32 and amocas.q use pairs that start at an even register.
+printf 'DASM(%s)\n' 28c5b52f 28c5b5af 28d5b52f 2ec5b52f | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv32ia_zacas > "$RUN/disasm-amocas-rv32.out"
+diff -bu - "$RUN/disasm-amocas-rv32.out" <<'EXPECTED'
+amocas.d a0, a2, (a1)
+unknown
+unknown
+amocas.d.aqrl a0, a2, (a1)
+EXPECTED
+printf 'DASM(%s)\n' 28d5b5af 28c5c52f 28c5c5af 28d5c52f | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64ia_zacas > "$RUN/disasm-amocas-rv64.out"
+diff -bu - "$RUN/disasm-amocas-rv64.out" <<'EXPECTED'
+amocas.d a1, a3, (a1)
+amocas.q a0, a2, (a1)
+unknown
+unknown
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"

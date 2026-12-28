@@ -1137,11 +1137,20 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
   }
 
   if (ext_enabled(EXT_ZACAS)) {
+    // amocas.d on RV32 and amocas.q use register pairs in rd and rs2, which must
+    // start at an even register.
+    if (xlen_eq_strict(32)) {
+      RESERVED_INSN(amocas_d, 1U << 7, 0);
+      RESERVED_INSN(amocas_d, 1U << 20, 0);
+    }
     DEFINE_XAMO(amocas_w)
     DEFINE_XAMO(amocas_d)
 
-    if (xlen_eq(64))
+    if (xlen_eq(64)) {
+      RESERVED_INSN(amocas_q, 1U << 7, 0);
+      RESERVED_INSN(amocas_q, 1U << 20, 0);
       DEFINE_XAMO(amocas_q)
+    }
   }
 
   if (ext_enabled(EXT_ZABHA)) {
