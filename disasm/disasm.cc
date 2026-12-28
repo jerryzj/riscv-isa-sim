@@ -1782,6 +1782,13 @@ void disassembler_t::add_instructions(const isa_parser_t* isa, bool strict)
 
     if (xlen_eq_strict(64) || ext_enabled_strict(EXT_ZCLSD)) {
       RESERVED_INSN(c_ldsp, 0, mask_rd);
+      if (xlen_eq_strict(32)) {
+        // Zclsd uses register pairs, which must start at an even register.
+        RESERVED_INSN(c_ld, 1U << 2, 0);
+        RESERVED_INSN(c_ldsp, 1U << 7, 0);
+        RESERVED_INSN(c_sd, 1U << 2, 0);
+        RESERVED_INSN(c_sdsp, 1U << 2, 0);
+      }
       DISASM_INSN("c.ld", c_ld, 0, {&rvc_rs2s, &rvc_ld_address});
       DISASM_INSN("c.ldsp", c_ldsp, 0, {&xrd, &rvc_ldsp_address});
       DISASM_INSN("c.sd", c_sd, 0, {&rvc_rs2s, &rvc_ld_address});

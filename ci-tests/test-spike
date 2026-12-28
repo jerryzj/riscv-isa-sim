@@ -276,6 +276,44 @@ c.mop.1
 c.lui (args unknown)
 EXPECTED
 
+# Zclsd register pairs start at an even register, and c.sdsp may store x0.  The odd
+# ones must not print as Zcf instructions, which are incompatible with Zclsd.
+for opt in --strict ""; do
+  printf 'DASM(%s)\n' 6000 6004 e000 e004 6102 6082 6002 e00a e006 e002 | \
+    "$INSTALL/bin/spike-dasm" $opt --isa=rv32i_zca_zilsd_zclsd
+done > "$RUN/disasm-zclsd.out"
+diff -bu - "$RUN/disasm-zclsd.out" <<'EXPECTED'
+c.ld s0, 0(s0)
+unknown
+c.sd s0, 0(s0)
+unknown
+c.ldsp sp, 0(sp)
+unknown
+unknown
+c.sdsp sp, 0(sp)
+unknown
+c.sdsp zero, 0(sp)
+c.ld s0, 0(s0)
+unknown
+c.sd s0, 0(s0)
+unknown
+c.ldsp sp, 0(sp)
+unknown
+unknown
+c.sdsp sp, 0(sp)
+unknown
+c.sdsp zero, 0(sp)
+EXPECTED
+# On RV64 they load and store single registers.
+printf 'DASM(%s)\n' 6004 e004 6082 e006 | \
+  "$INSTALL/bin/spike-dasm" --strict --isa=rv64ic > "$RUN/disasm-rv64-c-ld.out"
+diff -bu - "$RUN/disasm-rv64-c-ld.out" <<'EXPECTED'
+c.ld s1, 0(s0)
+c.sd s1, 0(s0)
+c.ldsp ra, 0(sp)
+c.sdsp ra, 0(sp)
+EXPECTED
+
 # RV32 P widening shifts use the shift amount of the wider element.
 printf 'DASM(%s)\n' 01f6251b 03f6251b 4186251b 4306251b | \
   "$INSTALL/bin/spike-dasm" --strict --isa=rv32ip > "$RUN/widening-shifts.out"
